@@ -171,7 +171,9 @@
     <ClInclude Include="include\behaviour\character_interaction.h" />
     <ClInclude Include="include\behaviour\character_logic.h" />
     <ClInclude Include="include\behaviour\character_state.h" />
+    <ClInclude Include="include\behaviour\character_vision.h" />
     <ClInclude Include="include\config\config.h" />
+    <ClInclude Include="include\core\event.h" />
     <ClInclude Include="include\core\input.h" />
     <ClInclude Include="include\core\noticon.h" />
     <ClInclude Include="include\core\renderer.h" />
