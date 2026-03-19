@@ -230,8 +230,8 @@ void character_visuals::draw_all_buttons() {
 
 			float button_center_x = bx + (data.width / 2.0f);
 
-			float left = button_center_x - (data.width / 2.0f);
-			float right = button_center_x + (data.width / 2.0f) - button_pad * 2;
+			float left = button_center_x - (data.width / 2.0f) + button_pad / 2.0f;
+			float right = button_center_x + (data.width / 2.0f) - button_pad;
 			float top = buttons_y - (data.height / 2.0f);
 			float bottom = buttons_y + (data.height / 2.0f);
 
