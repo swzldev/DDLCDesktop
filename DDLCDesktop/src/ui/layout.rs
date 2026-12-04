@@ -1,0 +1,234 @@
+//! Positions of the textbox buttons, choice menus and popup options, in normalised window
+//! coordinates.
+//! Pure functions of text sizes, so they are unit-testable.
+
+/// Axis-aligned rectangle in normalised coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, (x, y): (f32, f32)) -> bool {
+        x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
+    }
+}
+
+/// A laid-out text label.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LabelBox {
+    /// Centre of the text layout box.
+    pub center: (f32, f32),
+    /// Size of the text layout box.
+    pub size: (f32, f32),
+    /// Clickable / hoverable area.
+    pub hit: Rect,
+}
+
+pub mod metrics {
+    //! The original's layout constants.
+
+    pub const BUTTON_FONT: f32 = 2.2;
+    pub const BUTTON_PAD: f32 = 0.01;
+    pub const BUTTONS_Y: f32 = 0.855;
+
+    pub const DIALOGUE_FONT: f32 = 2.6;
+    pub const DIALOGUE_CENTER: (f32, f32) = (0.5, 0.88);
+    pub const DIALOGUE_SIZE: (f32, f32) = (0.91, 0.3);
+    pub const DIALOGUE_OUTLINE: f32 = 5.0;
+
+    pub const TEXTBOX_Y: f32 = 0.7;
+    /// How bright the character is drawn while a choice menu or popup covers her.
+    pub const DIMMED_CHARACTER_BRIGHTNESS: f32 = 0.75;
+    pub const HEAD_Y: f32 = 0.001;
+
+    pub const POPUP_W: f32 = 0.6;
+    pub const POPUP_H: f32 = 0.25;
+    pub const POPUP_X: f32 = 0.5 - POPUP_W / 2.0;
+    pub const POPUP_Y: f32 = 0.5 - POPUP_H / 2.0;
+    pub const POPUP_MESSAGE_FONT: f32 = 3.0;
+    pub const POPUP_MESSAGE_CENTER: (f32, f32) = (0.5, 0.51);
+    pub const POPUP_MESSAGE_SIZE: (f32, f32) = (POPUP_W - 0.05, 0.2);
+    pub const POPUP_OPTION_FONT: f32 = 3.5;
+    pub const POPUP_OPTION_PAD: f32 = 0.03;
+    pub const POPUP_OPTION_GAP: f32 = 0.02;
+    pub const POPUP_OPTIONS_Y: f32 = POPUP_Y + POPUP_H * 0.85;
+    pub const POPUP_OPTION_OUTLINE: f32 = 8.0;
+
+    // Choice menus use DDLC's own proportions: the 816px textbox spans the window, so one
+    // game pixel is 1/816 of it. Buttons are 400x35 with 22px between them.
+    pub const GAME_PX: f32 = 1.0 / 816.0;
+    pub const CHOICE_W: f32 = 400.0 * GAME_PX;
+    /// Long options widen the whole column up to this.
+    pub const CHOICE_MAX_W: f32 = 0.8;
+    pub const CHOICE_H: f32 = 35.0 * GAME_PX;
+    pub const CHOICE_SPACING: f32 = 22.0 * GAME_PX;
+    /// Text padding inside a choice button.
+    pub const CHOICE_TEXT_PAD: f32 = 12.0 * GAME_PX;
+    pub const CHOICE_TEXT_PAD_Y: f32 = 5.0 * GAME_PX;
+    /// `gui.choice_button_borders`: the parts of the background that never stretch.
+    pub const CHOICE_BORDERS: crate::render::Borders = crate::render::Borders::new(100, 5, 100, 5);
+    /// Where the middle of the column sits (in front of the character's chest).
+    pub const CHOICE_CENTER_Y: f32 = 0.42;
+    /// The column never reaches lower than this (keeps clear of the textbox).
+    pub const CHOICE_MAX_BOTTOM: f32 = TEXTBOX_Y - 0.02;
+    pub const CHOICE_FONT: f32 = 2.6;
+    /// Long options shrink down to this size before they are allowed to wrap.
+    pub const CHOICE_MIN_FONT: f32 = 1.8;
+}
+
+use metrics::*;
+
+/// Lays out the textbox buttons in a centred row.
+///
+/// `sizes` are the measured label sizes, already normalised to the window size.
+pub fn button_row(sizes: &[(f32, f32)]) -> Vec<LabelBox> {
+    let widths: Vec<f32> = sizes.iter().map(|(w, _)| w + BUTTON_PAD * 2.0).collect();
+    let total: f32 = widths.iter().sum();
+
+    let mut x = 0.5 - total / 2.0;
+    sizes
+        .iter()
+        .zip(widths)
+        .map(|(&(_, h), w)| {
+            let label = LabelBox {
+                center: (x + w / 2.0, BUTTONS_Y),
+                size: (w, h),
+                hit: Rect {
+                    left: x + BUTTON_PAD / 2.0,
+                    right: x + w - BUTTON_PAD,
+                    top: BUTTONS_Y - h / 2.0,
+                    bottom: BUTTONS_Y + h / 2.0,
+                },
+            };
+            x += w;
+            label
+        })
+        .collect()
+}
+
+/// Lays out the popup option row.
+pub fn popup_options(sizes: &[(f32, f32)]) -> Vec<LabelBox> {
+    let total: f32 = sizes
+        .iter()
+        .map(|(w, _)| w + POPUP_OPTION_PAD * 2.0)
+        .sum::<f32>()
+        + POPUP_OPTION_GAP * sizes.len().saturating_sub(1) as f32;
+
+    let mut x = 0.5 - total / 2.0;
+    sizes
+        .iter()
+        .map(|&(text_w, text_h)| {
+            let (w, h) = (
+                text_w + POPUP_OPTION_PAD * 2.0,
+                text_h + POPUP_OPTION_PAD * 2.0,
+            );
+            // Text is drawn from the top of its layout box, so the visible label is the
+            // top `text_h` of it. The hit area surrounds that label by half the padding on
+            // every side.
+            let text_top = POPUP_OPTIONS_Y - h / 2.0;
+            let margin = POPUP_OPTION_PAD / 2.0;
+            let label = LabelBox {
+                center: (x + w / 2.0, POPUP_OPTIONS_Y),
+                size: (w, h),
+                hit: Rect {
+                    left: x + POPUP_OPTION_PAD - margin,
+                    right: x + POPUP_OPTION_PAD + text_w + margin,
+                    top: text_top - margin,
+                    bottom: text_top + text_h + margin,
+                },
+            };
+            x += w + POPUP_OPTION_GAP;
+            label
+        })
+        .collect()
+}
+
+/// Lays out choice buttons of the given `heights` in a centred column of `width`, like
+/// DDLC's choice menu.
+///
+/// Each box's `size`/`hit` is the whole button; text is centred in it.
+pub fn choice_column(heights: &[f32], width: f32) -> Vec<LabelBox> {
+    let total =
+        heights.iter().sum::<f32>() + heights.len().saturating_sub(1) as f32 * CHOICE_SPACING;
+    let left = 0.5 - width / 2.0;
+    let mut y = (CHOICE_CENTER_Y - total / 2.0)
+        .min(CHOICE_MAX_BOTTOM - total)
+        .max(0.0);
+
+    heights
+        .iter()
+        .map(|&h| {
+            let label = LabelBox {
+                center: (0.5, y + h / 2.0),
+                size: (width, h),
+                hit: Rect {
+                    left,
+                    right: left + width,
+                    top: y,
+                    bottom: y + h,
+                },
+            };
+            y += h + CHOICE_SPACING;
+            label
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_option_hit_covers_the_whole_label() {
+        let (text_w, text_h) = (0.05, 0.04);
+        let options = popup_options(&[(text_w, text_h), (text_w, text_h)]);
+        let b = options[0];
+        // where the label's glyphs are drawn: horizontally centred, from the box top
+        let left = b.center.0 - text_w / 2.0;
+        let top = b.center.1 - b.size.1 / 2.0;
+        for corner in [
+            (left, top),
+            (left + text_w, top),
+            (left, top + text_h),
+            (left + text_w, top + text_h),
+        ] {
+            assert!(b.hit.contains(corner), "{corner:?} not clickable");
+        }
+        // neighbouring options never overlap
+        assert!(options[0].hit.right < options[1].hit.left);
+    }
+
+    #[test]
+    fn choice_column_is_centred_and_clear_of_the_textbox() {
+        let few = choice_column(&[CHOICE_H, CHOICE_H * 2.0, CHOICE_H], CHOICE_W);
+        assert_eq!(few.len(), 3);
+        let middle = (few[0].hit.top + few[2].hit.bottom) / 2.0;
+        assert!((middle - CHOICE_CENTER_Y).abs() < 1e-6);
+        assert!((few[1].hit.top - few[0].hit.bottom - CHOICE_SPACING).abs() < 1e-6);
+        assert!((few[1].size.1 - CHOICE_H * 2.0).abs() < 1e-6);
+        assert!(few.iter().all(|b| (b.center.0 - 0.5).abs() < 1e-6));
+        assert!((few[0].hit.right - few[0].hit.left - CHOICE_W).abs() < 1e-6);
+
+        // many options get pushed up rather than covering the textbox
+        let many = choice_column(&[CHOICE_H; 8], CHOICE_W);
+        assert!(many.last().unwrap().hit.bottom <= CHOICE_MAX_BOTTOM + 1e-6);
+        assert!(many[0].hit.top >= 0.0);
+    }
+
+    #[test]
+    fn button_row_is_centred_and_contiguous() {
+        let row = button_row(&[(0.1, 0.03), (0.2, 0.03)]);
+        assert_eq!(row.len(), 2);
+        let total = 0.1 + 0.2 + 4.0 * BUTTON_PAD;
+        let left = row[0].center.0 - row[0].size.0 / 2.0;
+        assert!((left - (0.5 - total / 2.0)).abs() < 1e-6);
+        let right = row[1].center.0 + row[1].size.0 / 2.0;
+        assert!((right - (0.5 + total / 2.0)).abs() < 1e-6);
+        assert!(row[0].hit.contains(row[0].center));
+        assert!(!row[0].hit.contains(row[1].center));
+    }
+}

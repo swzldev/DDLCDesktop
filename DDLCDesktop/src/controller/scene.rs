@@ -1,0 +1,195 @@
+//! Presentation state owned by the controller: what the character looks like, what text
+//! is being "typed" into the textbox, and where the window is. Pure data, no rendering.
+
+use crate::ai::response::Style;
+use crate::character::Character;
+use crate::character::profile::{DEFAULT_EXPRESSION, DEFAULT_POSE};
+
+/// The "typewriter" effect for dialogue text.
+#[derive(Debug, Clone)]
+pub struct Typewriter {
+    target: String,
+    /// Number of `char`s currently revealed.
+    shown: usize,
+    total: usize,
+    timer: f32,
+    chars_per_second: f32,
+    typing: bool,
+}
+
+impl Default for Typewriter {
+    fn default() -> Self {
+        Self {
+            target: String::new(),
+            shown: 0,
+            total: 0,
+            timer: 0.0,
+            chars_per_second: 50.0,
+            typing: false,
+        }
+    }
+}
+
+impl Typewriter {
+    pub fn set_speed(&mut self, chars_per_second: f32) {
+        self.chars_per_second = chars_per_second.max(0.1);
+    }
+
+    /// Starts typing `text` from the beginning.
+    pub fn say(&mut self, text: &str) {
+        self.target = text.to_string();
+        self.total = self.target.chars().count();
+        self.shown = 0;
+        self.timer = 0.0;
+        self.typing = true;
+    }
+
+    /// Shows `text` fully, without the typing effect.
+    pub fn say_immediately(&mut self, text: &str) {
+        if self.target != text {
+            self.target = text.to_string();
+            self.total = self.target.chars().count();
+        }
+        self.shown = self.total;
+        self.timer = 0.0;
+        self.typing = false;
+    }
+
+    /// Skips to the end of the current text.
+    pub fn finish(&mut self) {
+        self.shown = self.total;
+        self.timer = 0.0;
+        self.typing = false;
+    }
+
+    pub fn clear(&mut self) {
+        self.say_immediately("");
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        if self.shown < self.total {
+            self.timer += dt;
+            let per_char = 1.0 / self.chars_per_second;
+            while self.timer >= per_char && self.shown < self.total {
+                self.timer -= per_char;
+                self.shown += 1;
+            }
+        } else {
+            self.typing = false;
+        }
+    }
+
+    pub fn is_typing(&self) -> bool {
+        self.typing
+    }
+
+    /// Whether there is any text at all (even if none is revealed yet).
+    pub fn has_text(&self) -> bool {
+        !self.target.is_empty()
+    }
+
+    /// The currently revealed part of the text.
+    pub fn visible(&self) -> &str {
+        match self.target.char_indices().nth(self.shown) {
+            Some((byte, _)) => &self.target[..byte],
+            None => &self.target,
+        }
+    }
+}
+
+/// Which sprites make up the character right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub character: Character,
+    pub expression: String,
+    pub pose_left: String,
+    pub pose_right: String,
+    pub style: Style,
+}
+
+impl Look {
+    pub fn new(character: Character) -> Self {
+        Self {
+            character,
+            expression: DEFAULT_EXPRESSION.into(),
+            pose_left: DEFAULT_POSE.into(),
+            pose_right: DEFAULT_POSE.into(),
+            style: Style::Normal,
+        }
+    }
+}
+
+/// Window geometry in physical pixels. The window is always square.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stage {
+    pub x: i32,
+    pub y: i32,
+    pub size: u32,
+    /// Primary display size.
+    pub display_width: i32,
+    pub display_height: i32,
+}
+
+pub const DEFAULT_SIZE: u32 = 600;
+const DEFAULT_RIGHT_MARGIN: i32 = 100;
+
+impl Stage {
+    pub fn new(display_width: i32, display_height: i32) -> Self {
+        let mut stage = Self {
+            x: 0,
+            y: 0,
+            size: DEFAULT_SIZE,
+            display_width,
+            display_height,
+        };
+        stage.reset();
+        stage
+    }
+
+    /// Default size, bottom-right of the screen.
+    pub fn reset(&mut self) {
+        self.size = DEFAULT_SIZE;
+        self.x = self.display_width - DEFAULT_SIZE as i32 - DEFAULT_RIGHT_MARGIN;
+        self.y = self.display_height - DEFAULT_SIZE as i32;
+    }
+
+    /// Given size, horizontally centred at `center_x`, standing on the bottom of the screen.
+    pub fn place_bottom(&mut self, center_x: i32, size: u32) {
+        // Never taller than the screen (the original could go off the top on small displays).
+        let size = size.min(self.display_height.max(1) as u32);
+        self.size = size;
+        self.x = center_x - size as i32 / 2;
+        self.y = self.display_height - size as i32;
+    }
+
+    /// Large and centred, used for scripted scenes.
+    pub fn place_center_large(&mut self) {
+        self.place_bottom(self.display_width / 2, 1000);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typewriter_reveals_over_time() {
+        let mut t = Typewriter::default();
+        t.set_speed(10.0);
+        t.say("héllo");
+        assert!(t.is_typing());
+        assert_eq!(t.visible(), "");
+        t.tick(0.25);
+        assert_eq!(t.visible(), "hé");
+        t.tick(1.0);
+        assert_eq!(t.visible(), "héllo");
+        t.tick(0.0);
+        assert!(!t.is_typing());
+    }
+
+    #[test]
+    fn stage_defaults_bottom_right() {
+        let s = Stage::new(1920, 1080);
+        assert_eq!((s.x, s.y, s.size), (1220, 480, 600));
+    }
+}
