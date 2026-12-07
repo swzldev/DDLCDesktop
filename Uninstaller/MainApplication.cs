@@ -4,6 +4,7 @@ using System.Text;
 using System.Windows.Forms;
 using System.Diagnostics;
 using System.ComponentModel;
+using System.Security.Principal;
 
 namespace Uninstaller
 {
@@ -109,12 +110,60 @@ namespace Uninstaller
             Environment.Exit(0);
         }
 
+        private static bool IsElevated
+        {
+            get
+            {
+                using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+                return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+            }
+        }
+
+        /// <summary>Offers to run this uninstall again as administrator.</summary>
+        private static void RetryElevated(string installDir, bool deleteUserData, string error)
+        {
+            var res = MessageBox.Show($"Some files can only be removed with administrator permission:\r\n{error}\r\n\r\nContinue as administrator?", "Administrator Permission Needed", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (res != DialogResult.Yes)
+            {
+                MessageBox.Show($"DDLCDesktop was only partly removed. Delete what is left in {installDir} to finish.", "Uninstall Incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            // This copy runs from %TEMP% and deletes itself on exit, so the elevated run
+            // needs its own copy.
+            string elevatedCopy = Path.Combine(Path.GetTempPath(), "DDLCDesktop_Uninstaller_Admin.exe");
+            File.Copy(Environment.ProcessPath!, elevatedCopy, overwrite: true);
+            ProcessStartInfo psi = new()
+            {
+                FileName = elevatedCopy,
+                Arguments = $"--install-dir \"{installDir}\"" + (deleteUserData ? " " + DeleteUserDataArg : ""),
+                UseShellExecute = true,
+                Verb = "runas",
+                WorkingDirectory = Path.GetTempPath(),
+            };
+            try
+            {
+                Process.Start(psi);
+            }
+            catch (Win32Exception e) when (e.NativeErrorCode == ERROR_CANCELLED)
+            {
+                MessageBox.Show($"DDLCDesktop was only partly removed. Delete what is left in {installDir} to finish.", "Uninstall Incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
         private static void RunUninstall(string installDir, bool deleteUserData)
         {
             try
             {
                 UninstallHelper.Uninstall(installDir, deleteUserData);
                 MessageBox.Show("Application uninstalled successfully.", "Uninstall Successful", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (UnauthorizedAccessException ex) when (!IsElevated)
+            {
+                // Some files (e.g. game assets an older installer moved in with their
+                // original permissions) can only be removed as administrator, even in a
+                // folder this user owns.
+                RetryElevated(installDir, deleteUserData, ex.Message);
             }
             catch (Exception ex)
             {

@@ -63,15 +63,8 @@ impl Controller {
                 self.save_config();
             }
             A::CheckForUpdatesNow => self.check_for_updates_now(),
-            A::OpenReleaseNotes => {
-                let url = crate::services::updater::RELEASES_URL;
-                if let Err(e) = crate::services::open_url(url) {
-                    log::warn!("Failed to open browser: {e}");
-                    self.show_message(&format!(
-                        "Failed to open web browser. Please visit {url} manually."
-                    ));
-                }
-            }
+            A::OpenReleaseNotes => self.open_link(crate::services::updater::RELEASES_URL),
+            A::OpenDiscord => self.open_link(crate::services::DISCORD_INVITE),
             A::SwitchCharacter(character) => self.switch_character(character),
             A::Edit(field) => self.begin_text_input(field),
 

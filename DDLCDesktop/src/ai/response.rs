@@ -136,6 +136,7 @@ pub fn parse_reply(json_text: &str, character: Character) -> Result<Reply, AiErr
             pose_right: right.to_string(),
             new_x: (new_x != -1).then_some(new_x as i32),
             new_scale: (new_scale != -1).then_some(new_scale as i32),
+            offer_discord: false,
         });
     }
 

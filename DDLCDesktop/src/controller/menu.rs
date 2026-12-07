@@ -50,6 +50,7 @@ pub enum ButtonAction {
     TogglePrereleases,
     CheckForUpdatesNow,
     OpenReleaseNotes,
+    OpenDiscord,
     SwitchCharacter(Character),
     Edit(InputField),
     // setup
@@ -130,6 +131,7 @@ impl Controller {
                 button("Character", A::Open(P::Character)),
                 button("User", A::Open(P::User)),
                 button("Updates", A::Open(P::Updates)),
+                button("Join Discord", A::OpenDiscord),
                 button("Back", A::BackToMain),
             ],
             Menu::Settings(P::Application) => vec![

@@ -1,4 +1,6 @@
-﻿namespace Installer
+﻿using System.Diagnostics;
+
+namespace Installer
 {
     internal static class FolderMove
     {
@@ -14,6 +16,7 @@
                 try
                 {
                     Directory.Move(source, destination);
+                    InheritPermissions(destination);
                     return;
                 }
                 catch (IOException) when (!Directory.Exists(destination))
@@ -24,6 +27,36 @@
 
             Copy(source, destination);
             Directory.Delete(source, true);
+        }
+
+        /// <summary>
+        /// A moved folder keeps the permissions it had in the DDLC folder (e.g. read-only for
+        /// users under Program Files, or owned by Administrators when the installer ran
+        /// elevated), which would stop a later install or uninstall without administrator
+        /// rights from replacing it. This makes it and everything in it take the install
+        /// folder's permissions instead, as copied files would.
+        /// </summary>
+        private static void InheritPermissions(string folder)
+        {
+            try
+            {
+                ProcessStartInfo psi = new()
+                {
+                    FileName = Path.Combine(Environment.SystemDirectory, "icacls.exe"),
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                };
+                foreach (string arg in new[] { folder, "/reset", "/T", "/C", "/Q" })
+                {
+                    psi.ArgumentList.Add(arg);
+                }
+                using Process process = Process.Start(psi)!;
+                process.WaitForExit();
+            }
+            catch (Exception)
+            {
+                // The files still work; only replacing them later may need administrator.
+            }
         }
 
         private static void Copy(string source, string destination)

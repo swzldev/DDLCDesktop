@@ -32,13 +32,56 @@ namespace Installer
 
         private void BeginInstall()
         {
-            ExtractInstallerFiles();
-            ExtractRPAs();
+            // Each step reports its own error; the installer is closing after a failure.
+            if (!RemoveOldAssets() || !ExtractInstallerFiles() || !ExtractRPAs())
+            {
+                return;
+            }
             CreateShortcuts();
             mf.NextPage();
         }
 
-        private void ExtractInstallerFiles()
+        /// <summary>
+        /// Deletes the game assets of an earlier install, before anything is changed. Files an
+        /// older installer moved there may only be removable as administrator (see
+        /// <see cref="FolderMove"/>); then this offers to restart as administrator.
+        /// </summary>
+        private bool RemoveOldAssets()
+        {
+            string assetsFolder = Path.Combine(ctx.installPath, "assets");
+            if (!Directory.Exists(assetsFolder))
+            {
+                return true;
+            }
+            installStatusLabel.Text = "Removing old game assets...";
+            Application.DoEvents();
+            try
+            {
+                Directory.Delete(assetsFolder, true);
+                return true;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                // The options page takes the folder DDLCDesktop is installed in, not the
+                // DDLCDesktop folder itself.
+                string problem = $"The game assets from an earlier install can't be replaced without administrator permission:\r\n{assetsFolder}\r\n\r\n({ex.Message})";
+                bool restarted = Elevation.OfferRestart(problem, ctx.ToArgs(InstallerContext.OptionsPage, installFolder: Path.GetDirectoryName(ctx.installPath)));
+                if (!restarted)
+                {
+                    MessageBox.Show("Nothing was installed.", "Installation Stopped", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Application.Exit();
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("An error occurred while removing the old game assets: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Application.Exit();
+                return false;
+            }
+        }
+
+        private bool ExtractInstallerFiles()
         {
             installStatusLabel.Text = "Extracting files...";
             try
@@ -78,15 +121,17 @@ namespace Installer
                     installProgress.Value = currentEntry;
                     Application.DoEvents();
                 }
+                return true;
             }
             catch (Exception ex)
             {
                 MessageBox.Show("An error occurred while extracting files: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Application.Exit();
+                return false;
             }
         }
 
-        private void ExtractRPAs()
+        private bool ExtractRPAs()
         {
             installStatusLabel.Text = "Extracting game assets...";
             installProgress.Maximum = 6;
@@ -144,12 +189,9 @@ namespace Installer
                     throw new Exception("RPA extraction did not produce expected folders.");
                 }
 
-                // Move extracted folders to installation directory
+                // Move extracted folders to installation directory (RemoveOldAssets
+                // already deleted the previous ones)
                 string assetsFolder = Path.Combine(ctx.installPath, "assets");
-                if (Directory.Exists(assetsFolder))
-                {
-                    Directory.Delete(assetsFolder, true);
-                }
                 Directory.CreateDirectory(assetsFolder);
 
                 string destImagesFolder = Path.Combine(assetsFolder, "images");
@@ -162,11 +204,13 @@ namespace Installer
                 FolderMove.Move(bgmFolder, destBgmFolder);
                 installProgress.Value = 6;
                 Application.DoEvents();
+                return true;
             }
             catch (Exception ex)
             {
                 MessageBox.Show("An error occurred while extracting game assets: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Application.Exit();
+                return false;
             }
         }
 

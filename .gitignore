@@ -363,4 +363,5 @@ MigrationBackup/
 FodyWeavers.xsd
 # Test update packages (scripts/make-test-release.ps1)
 test-releases/
+/build/
 target-test-release/

@@ -14,6 +14,8 @@ pub struct Line {
     pub new_x: Option<i32>,
     /// Size on a 1 – 10 scale. `None` = don't resize.
     pub new_scale: Option<i32>,
+    /// After this line, offer to open the Discord server in the browser.
+    pub offer_discord: bool,
 }
 
 impl Line {
@@ -25,7 +27,14 @@ impl Line {
             pose_right: right.into(),
             new_x: None,
             new_scale: None,
+            offer_discord: false,
         }
+    }
+
+    /// Marks the line as one after which the Discord server is offered.
+    pub fn offering_discord(mut self) -> Self {
+        self.offer_discord = true;
+        self
     }
 }
 
@@ -35,8 +44,6 @@ fn lines(items: &[(&str, &str, &str, &str)]) -> Vec<Line> {
         .map(|(s, e, l, r)| Line::new(*s, e, l, r))
         .collect()
 }
-
-pub const DISCORD_INVITE: &str = "https://discord.gg/CyerbjvyMb";
 
 /// Shown before anything else on first run, as Team Salvato's IP guidelines require of
 /// fan works: not affiliated, finish the original first, and where to get it.
@@ -132,7 +139,7 @@ pub fn firstrun_part3() -> Vec<Line> {
 }
 
 pub fn firstrun_part4() -> Vec<Line> {
-    lines(&[
+    let mut script = lines(&[
         ("\"Thanks so much!\"", "j", "2", "2"),
         ("\"I guess that means setup is complete.\"", "q", "1", "1"),
         ("\"But don't worry!\"", "j", "2", "2"),
@@ -142,13 +149,17 @@ pub fn firstrun_part4() -> Vec<Line> {
             "2",
             "2",
         ),
-        (
+    ]);
+    script.push(
+        Line::new(
             "\"If you have any problems, you can join the Discord server for support.\"",
             "e",
             "1",
             "1",
-        ),
-        (DISCORD_INVITE, "c", "1", "1"),
+        )
+        .offering_discord(),
+    );
+    script.extend(lines(&[
         (
             "\"You can also change more settings in the app.\"",
             "d",
@@ -159,7 +170,8 @@ pub fn firstrun_part4() -> Vec<Line> {
         ("I hope you have fun using this mod!", "k", "2", "2"),
         ("- Swazy", "n", "1", "1"),
         ("\"Wait what did I just say?\"", "o", "1", "1"),
-    ])
+    ]));
+    script
 }
 
 pub fn error(user_name: &str, message: &str) -> Vec<Line> {
@@ -179,8 +191,8 @@ pub fn error(user_name: &str, message: &str) -> Vec<Line> {
             "e",
             "2",
             "2",
-        ),
-        Line::new(DISCORD_INVITE, "j", "1", "1"),
+        )
+        .offering_discord(),
         Line::new("The application will now reset.", "a", "1", "1"),
     ]
 }

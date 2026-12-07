@@ -29,8 +29,11 @@ use crate::ai::{AiClient, AiError, Endpoint, Interaction, PendingReply, Reply, R
 use crate::character::Character;
 use crate::config::{Config, ConfigStore, InputMode};
 use crate::history::{ChatEntry, HistoryRepository};
-use crate::services::presence::{PresenceService, PresenceState};
 use crate::services::updater::{UpdateCheck, Updater};
+use crate::services::{
+    self,
+    presence::{PresenceService, PresenceState},
+};
 use crate::story::{self, Line};
 use crate::text_edit::TextBuffer;
 use crate::util::Waker;
@@ -64,6 +67,8 @@ pub enum PopupKind {
     /// The update check failed: retry or ignore it.
     UpdateFailed,
     ConfirmPreset(String),
+    /// Offered after a scripted line: open the Discord server, then carry on.
+    JoinDiscord,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,6 +258,12 @@ impl Controller {
                 if yes {
                     self.start_update_check(self.update_check_manual);
                 }
+            }
+            PopupKind::JoinDiscord => {
+                if yes {
+                    self.open_link(services::DISCORD_INVITE);
+                }
+                self.advance();
             }
             PopupKind::ConfirmPreset(preset) => {
                 if yes {
@@ -455,6 +466,20 @@ impl Controller {
     }
 
     fn advance(&mut self) {
+        // A line that offers the Discord server asks before moving on (once); answering
+        // the popup advances.
+        if let Some(line) = self.script.get_mut(self.line_index)
+            && line.offer_discord
+        {
+            line.offer_discord = false;
+            self.show_popup(
+                "Join the DDLC Desktop Discord server for help and news?",
+                &["Join", "Not now"],
+                PopupKind::JoinDiscord,
+            );
+            return;
+        }
+
         self.line_index += 1;
         if self.line_index < self.script.len() {
             self.display_current_line();
@@ -547,6 +572,16 @@ impl Controller {
     /// Shows `message` in a popup (for things the shell finds out, like a failed update).
     pub fn notify(&mut self, message: &str) {
         self.show_message(message);
+    }
+
+    /// Opens `url` in the browser, or says where to go if that fails.
+    pub(super) fn open_link(&mut self, url: &str) {
+        if let Err(e) = services::open_url(url) {
+            log::warn!("Failed to open browser: {e}");
+            self.show_message(&format!(
+                "Failed to open web browser. Please visit {url} manually."
+            ));
+        }
     }
 
     fn show_message(&mut self, message: &str) {
