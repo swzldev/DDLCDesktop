@@ -59,10 +59,10 @@
             linkLabel1.AutoSize = true;
             linkLabel1.Location = new Point(13, 35);
             linkLabel1.Name = "linkLabel1";
-            linkLabel1.Size = new Size(172, 15);
+            linkLabel1.Size = new Size(125, 15);
             linkLabel1.TabIndex = 6;
             linkLabel1.TabStop = true;
-            linkLabel1.Text = "https://discord.gg/CyerbjvyMb";
+            linkLabel1.Text = "discord.gg/vyKrgetbzz";
             // 
             // startDDLCDesktop
             // 

@@ -1,0 +1,279 @@
+//! Menus and the textbox buttons.
+//!
+//! Instead of building widget objects with closures and raw pointers into the config (the
+//! original approach), buttons are *derived* from state every frame: [`Controller::buttons`]
+//! returns plain data whose labels and enabled flags always reflect the current state, and
+//! pressing one yields a [`ButtonAction`] that the controller dispatches.
+
+use super::Controller;
+use super::input::InputField;
+use crate::character::Character;
+use crate::config::InputMode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    Main,
+    Settings(SettingsPage),
+    Setup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPage {
+    Root,
+    Application,
+    Discord,
+    Api,
+    Character,
+    CharacterSwitch,
+    User,
+    Updates,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonAction {
+    // main menu
+    Close,
+    ToggleAuto,
+    Reset,
+    ToggleInputMode,
+    // navigation
+    Open(SettingsPage),
+    BackToMain,
+    // settings
+    ToggleRunInBackground,
+    ToggleRunOnBoot,
+    CycleAutoSpeed,
+    ToggleRichPresence,
+    ToggleRichPresenceCharacter,
+    ToggleWindowControl,
+    ToggleCheckUpdatesOnStart,
+    TogglePrereleases,
+    CheckForUpdatesNow,
+    OpenReleaseNotes,
+    OpenDiscord,
+    SwitchCharacter(Character),
+    Edit(InputField),
+    // setup
+    Quit,
+    // text input
+    InputSubmit,
+    InputClear,
+    InputCopy,
+    InputPaste,
+    InputCancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ButtonSpec {
+    pub label: String,
+    pub enabled: bool,
+    pub action: ButtonAction,
+}
+
+fn button(label: impl Into<String>, action: ButtonAction) -> ButtonSpec {
+    ButtonSpec {
+        label: label.into(),
+        enabled: true,
+        action,
+    }
+}
+
+fn toggle(label: &str, on: bool, action: ButtonAction) -> ButtonSpec {
+    button(format!("{label}{}", if on { "ON" } else { "OFF" }), action)
+}
+
+pub const AUTO_SPEED_LABELS: [&str; 5] = ["Very slow", "Slow", "Normal", "Fast", "Very fast"];
+
+impl Controller {
+    /// The buttons currently shown along the textbox.
+    pub fn buttons(&self) -> Vec<ButtonSpec> {
+        use ButtonAction as A;
+        use SettingsPage as P;
+
+        if self.text_input.is_some() {
+            return vec![
+                button("Submit", A::InputSubmit),
+                button("Clear", A::InputClear),
+                button("Copy", A::InputCopy),
+                button("Paste", A::InputPaste),
+                button("Cancel", A::InputCancel),
+            ];
+        }
+
+        let cfg = &self.config;
+        let back = |page| button("Back", A::Open(page));
+
+        match self.menu {
+            Menu::Main => {
+                let mut input_mode = button(
+                    format!(
+                        "Input Mode: {}",
+                        match cfg.input_mode {
+                            InputMode::Choice => "Choice",
+                            InputMode::Text => "Text",
+                        }
+                    ),
+                    A::ToggleInputMode,
+                );
+                input_mode.enabled = self.input_mode_switchable;
+                vec![
+                    button("Close", A::Close),
+                    toggle("Auto: ", self.auto_mode, A::ToggleAuto),
+                    button("Reset", A::Reset),
+                    input_mode,
+                    button("Settings", A::Open(P::Root)),
+                ]
+            }
+            Menu::Settings(P::Root) => vec![
+                button("Application", A::Open(P::Application)),
+                button("Discord RPC", A::Open(P::Discord)),
+                button("API", A::Open(P::Api)),
+                button("Character", A::Open(P::Character)),
+                button("User", A::Open(P::User)),
+                button("Updates", A::Open(P::Updates)),
+                button("Join Discord", A::OpenDiscord),
+                button("Back", A::BackToMain),
+            ],
+            Menu::Settings(P::Application) => vec![
+                toggle(
+                    "Run in background: ",
+                    cfg.run_in_background,
+                    A::ToggleRunInBackground,
+                ),
+                toggle("Run on boot: ", cfg.run_on_boot, A::ToggleRunOnBoot),
+                button(
+                    format!(
+                        "Auto Speed: {}",
+                        AUTO_SPEED_LABELS[(cfg.auto_mode_speed - 1).clamp(0, 4) as usize]
+                    ),
+                    A::CycleAutoSpeed,
+                ),
+                back(P::Root),
+            ],
+            Menu::Settings(P::Discord) => {
+                let mut show_character = toggle(
+                    "Display character: ",
+                    cfg.rpc_display_current_character,
+                    A::ToggleRichPresenceCharacter,
+                );
+                show_character.enabled = cfg.rpc_enable;
+                vec![
+                    toggle(
+                        "Discord Rich Presence: ",
+                        cfg.rpc_enable,
+                        A::ToggleRichPresence,
+                    ),
+                    show_character,
+                    back(P::Root),
+                ]
+            }
+            Menu::Settings(P::Api) => {
+                let mut buttons = vec![
+                    button("API Mode", A::Edit(InputField::ApiMode)),
+                    button("Model", A::Edit(InputField::Model)),
+                    button("API Key", A::Edit(InputField::ApiKey)),
+                    button("Token Limit", A::Edit(InputField::TokenLimit)),
+                ];
+                if cfg.api == crate::config::ApiProvider::Custom {
+                    buttons.push(button("Endpoint", A::Edit(InputField::Endpoint)));
+                }
+                buttons.push(back(P::Root));
+                buttons
+            }
+            Menu::Settings(P::Character) => vec![
+                button("Switch character", A::Open(P::CharacterSwitch)),
+                button("Preset", A::Edit(InputField::Preset)),
+                toggle(
+                    "Window control: ",
+                    cfg.enable_window_controls,
+                    A::ToggleWindowControl,
+                ),
+                back(P::Root),
+            ],
+            Menu::Settings(P::CharacterSwitch) => Character::ALL
+                .into_iter()
+                .map(|c| button(c.name(), A::SwitchCharacter(c)))
+                .chain(std::iter::once(back(P::Character)))
+                .collect(),
+            Menu::Settings(P::User) => vec![
+                button("Name", A::Edit(InputField::UserName)),
+                button("Pronouns", A::Edit(InputField::Pronouns)),
+                button("Language", A::Edit(InputField::Language)),
+                back(P::Root),
+            ],
+            Menu::Settings(P::Updates) => {
+                let checking = self.update_check.is_some();
+                let mut check_now = button(
+                    if checking { "Checking..." } else { "Check now" },
+                    A::CheckForUpdatesNow,
+                );
+                check_now.enabled = !checking && self.services.updater.is_installed();
+                vec![
+                    toggle(
+                        "Check on start: ",
+                        cfg.check_updates_on_start,
+                        A::ToggleCheckUpdatesOnStart,
+                    ),
+                    toggle(
+                        "Pre-releases: ",
+                        cfg.include_prereleases,
+                        A::TogglePrereleases,
+                    ),
+                    check_now,
+                    button("Release notes", A::OpenReleaseNotes),
+                    back(P::Root),
+                ]
+            }
+            Menu::Setup => vec![button("Quit", A::Quit)],
+        }
+    }
+
+    /// Opens a settings page and shows its description in the textbox.
+    pub(super) fn open_settings(&mut self, page: SettingsPage) {
+        self.menu = Menu::Settings(page);
+        self.dialogue.set_speed(100.0);
+
+        let cfg = &self.config;
+        let text = match page {
+            SettingsPage::Root => Some("Choose an option...".to_string()),
+            SettingsPage::Api => {
+                let mut text = format!("API: {} | Model: {}\n", cfg.api.display_name(), cfg.model);
+                if cfg.api == crate::config::ApiProvider::Custom {
+                    let endpoint = if cfg.custom_endpoint.is_empty() {
+                        "[Not set]"
+                    } else {
+                        &cfg.custom_endpoint
+                    };
+                    text.push_str(&format!("Endpoint: {endpoint}\n"));
+                }
+                text.push_str("Choose an option...");
+                Some(text)
+            }
+            SettingsPage::Character => Some(format!(
+                "Current character: {}\nCurrent preset: {}\nChoose an option...",
+                cfg.character, cfg.behaviour_preset
+            )),
+            SettingsPage::CharacterSwitch => Some(format!(
+                "Select a new character...\nCurrent: {}",
+                cfg.character
+            )),
+            SettingsPage::User => Some(format!(
+                "User name: {} | Language: {}\nPronouns: {}\nChoose an option...",
+                cfg.user_name, cfg.language, cfg.pronouns
+            )),
+            SettingsPage::Updates => Some(if self.services.updater.is_installed() {
+                format!("Installed version: {}\nChoose an option...", crate::VERSION)
+            } else {
+                format!(
+                    "Installed version: {}\nThe updater (Updater.exe) is missing, so updates \
+                     can't be checked. Reinstall DDLC Desktop to get it back.",
+                    crate::VERSION
+                )
+            }),
+            SettingsPage::Application | SettingsPage::Discord => None,
+        };
+        if let Some(text) = text {
+            self.dialogue.say(&text);
+        }
+    }
+}

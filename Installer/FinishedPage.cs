@@ -37,15 +37,10 @@ namespace Installer
 
         private void StartDDLCDesktop()
         {
-            ProcessStartInfo psi = new()
-            {
-                FileName = Path.Combine(ctx.installPath, "DDLCDesktop.exe"),
-                WorkingDirectory = ctx.installPath
-            };
-
             try
             {
-                Process.Start(psi);
+                // Never as administrator, even if the installer is.
+                Elevation.StartUnelevated(Path.Combine(ctx.installPath, "DDLCDesktop.exe"), ctx.installPath);
             }
             catch (Exception ex)
             {

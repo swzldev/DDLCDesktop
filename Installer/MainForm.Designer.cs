@@ -34,6 +34,7 @@
             leftBtn = new Button();
             pictureBox1 = new PictureBox();
             panel1 = new Panel();
+            label1 = new Label();
             panel2 = new Panel();
             descLabel = new Label();
             titleLabel = new Label();
@@ -83,6 +84,7 @@
             // panel1
             // 
             panel1.BackColor = SystemColors.ControlLight;
+            panel1.Controls.Add(label1);
             panel1.Controls.Add(leftBtn);
             panel1.Controls.Add(rightBtn);
             panel1.Dock = DockStyle.Bottom;
@@ -90,6 +92,17 @@
             panel1.Name = "panel1";
             panel1.Size = new Size(430, 49);
             panel1.TabIndex = 3;
+            // 
+            // label1
+            // 
+            label1.Font = new Font("Segoe UI", 6F, FontStyle.Regular, GraphicsUnit.Point, 0);
+            label1.Location = new Point(0, 0);
+            label1.Margin = new Padding(100, 100, 3, 0);
+            label1.Name = "label1";
+            label1.Size = new Size(254, 49);
+            label1.TabIndex = 1;
+            label1.Text = resources.GetString("label1.Text");
+            label1.TextAlign = ContentAlignment.MiddleCenter;
             // 
             // panel2
             // 
@@ -149,5 +162,6 @@
         private Panel panel2;
         private Label titleLabel;
         private Label descLabel;
+        private Label label1;
     }
 }

@@ -16,14 +16,14 @@ namespace Installer
         IWizardPage? currentPage;
         readonly InstallerContext sharedCtx;
 
-        public MainForm()
+        public MainForm(InstallerContext ctx, int startPage = 0)
         {
-            sharedCtx = new();
+            sharedCtx = ctx;
 
             InitializeComponent();
 
             InitializePages();
-            ShowPage(0);
+            ShowPage(startPage);
         }
 
         public void SetButtonsEnabled(bool leftEnabled, bool rightEnabled)
