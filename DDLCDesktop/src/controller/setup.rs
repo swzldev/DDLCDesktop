@@ -1,8 +1,11 @@
-//! First-run setup and the "update available" flow.
+//! First-run setup, the disclaimer and the background update check.
 
 use super::input::InputField;
-use super::{Controller, Interaction, Menu, Phase, ShellCommand};
+use super::scene::Look;
+use super::{Controller, Menu, PopupKind, ShellCommand};
+use crate::character::Character;
 use crate::services;
+use crate::services::updater::CheckResult;
 use crate::story;
 
 const API_KEY_SITE: &str = "https://www.openrouter.ai";
@@ -16,7 +19,12 @@ impl Controller {
         match self.setup_step {
             0 => {
                 self.stage.place_center_large();
-                self.play_script(story::firstrun_part1());
+                let mut script = Vec::new();
+                if !self.config.disclaimer_shown {
+                    script.extend(story::disclaimer());
+                }
+                script.extend(story::firstrun_part1());
+                self.play_script(script);
             }
             1 => self.begin_text_input(InputField::SetupName),
             2 => self.begin_text_input(InputField::SetupPronouns),
@@ -44,48 +52,96 @@ impl Controller {
             }
             _ => {
                 self.in_setup = false;
+                // it was the start of the setup
+                self.config.disclaimer_shown = true;
                 self.save_config();
                 self.reset_fully(true);
             }
         }
     }
 
+    /// Shows the disclaimer on its own, for installs set up before it existed.
+    pub(super) fn show_disclaimer(&mut self) {
+        self.in_disclaimer = true;
+        self.menu = Menu::Setup;
+        self.dialogue.set_speed(30.0);
+        self.look = Look::new(Character::Monika);
+        self.stage.place_center_large();
+        self.play_script(story::disclaimer());
+    }
+
+    /// The disclaimer has been read: remember that and start as normal.
+    pub(super) fn finish_disclaimer(&mut self) {
+        self.in_disclaimer = false;
+        self.config.disclaimer_shown = true;
+        self.save_config();
+        self.reset();
+    }
+
+    /// Starts checking for updates in the background. `manual` checks (from settings)
+    /// also say when there is nothing new.
+    pub(super) fn start_update_check(&mut self, manual: bool) {
+        self.update_check_manual = manual;
+        self.update_check = Some(
+            self.services
+                .updater
+                .check_async(self.services.waker.clone(), self.config.include_prereleases),
+        );
+    }
+
+    /// The "Check now" button.
+    pub(super) fn check_for_updates_now(&mut self) {
+        if self.update_check.is_none() {
+            self.start_update_check(true);
+        }
+    }
+
+    /// Shows the result of the background update check once it's in. Waits while another
+    /// popup is open, so it never replaces one the user hasn't answered.
     pub(super) fn poll_update_check(&mut self) {
-        let Some(available) = self.update_check.as_ref().and_then(|c| c.poll()) else {
+        if self.popup.is_some() {
+            return;
+        }
+        let Some(result) = self.update_check.as_ref().and_then(|c| c.poll()) else {
             return;
         };
         self.update_check = None;
 
-        if available {
-            self.in_update = true;
-            self.menu = Menu::Update;
-            self.dialogue.set_speed(50.0);
-            let name = self.config.user_name.clone();
-            self.play_script(story::update_available(&name));
-        } else {
-            self.begin_think(Interaction::WindowOpen);
+        match result {
+            CheckResult::UpToDate => {
+                if self.update_check_manual {
+                    self.show_message(&format!(
+                        "DDLC Desktop is up to date (version {}).",
+                        crate::VERSION
+                    ));
+                }
+            }
+            CheckResult::Available => self.show_popup(
+                "A new update is available! Download it now?",
+                &["Yes", "No"],
+                PopupKind::ConfirmUpdate,
+            ),
+            CheckResult::Failed(reason) => self.show_popup(
+                &format!("Couldn't check for updates: {reason}"),
+                &["Retry", "Ignore"],
+                PopupKind::UpdateFailed,
+            ),
         }
     }
 
     pub(super) fn confirm_update(&mut self, accepted: bool) {
         if accepted {
-            match self.services.updater.launch_upgrade() {
+            match self
+                .services
+                .updater
+                .launch_upgrade(self.config.include_prereleases)
+            {
                 Ok(()) => self.commands.push(ShellCommand::Quit),
                 Err(e) => {
                     log::error!("Failed to launch the updater: {e}");
                     self.show_message("Failed to start the updater. Please try again later.");
-                    self.decline_update();
                 }
             }
-        } else {
-            self.decline_update();
         }
-    }
-
-    fn decline_update(&mut self) {
-        self.in_update = false;
-        self.phase = Phase::Idle;
-        self.show_main_menu();
-        self.click();
     }
 }

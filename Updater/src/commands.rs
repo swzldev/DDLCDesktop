@@ -1,5 +1,6 @@
 //! What each command does, built from the pieces in the other modules.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use crate::cli::{Cli, Command};
 use crate::console::{self, Progress};
 use crate::download;
+use crate::elevate;
 use crate::github::{GitHub, Release};
 use crate::install::Install;
 use crate::package::{self, Package};
@@ -22,10 +24,20 @@ const MIN_SUPPORTED: Version = Version::new(2, 0, 0);
 const APP_EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn run(cli: Cli, install: &Install) -> Result<ExitCode> {
+    if let Some(dir) = &cli.releases_dir {
+        // stderr, so `check --json` output stays valid
+        eprintln!(
+            "Using the test releases in {} instead of GitHub.",
+            dir.display()
+        );
+    }
     let updater = Updater {
         install,
-        github: GitHub::new(&cli.repo)?,
+        github: GitHub::new(&cli.repo, cli.releases_dir.as_deref())?,
+        repo: cli.repo.clone(),
+        releases_dir: cli.releases_dir.clone(),
         prerelease: cli.prerelease,
+        elevated: cli.elevated,
     };
     match cli.command.unwrap_or(Command::Status) {
         Command::Status => updater.status(),
@@ -33,13 +45,18 @@ pub fn run(cli: Cli, install: &Install) -> Result<ExitCode> {
         Command::Upgrade => updater.upgrade(),
         Command::Install { version, yes, file } => updater.install(version, yes, file),
         Command::List => updater.list(),
+        Command::Recover => updater.recover(),
     }
 }
 
 struct Updater<'a> {
     install: &'a Install,
     github: GitHub,
+    repo: String,
+    releases_dir: Option<PathBuf>,
     prerelease: bool,
+    /// This is the copy started with administrator rights.
+    elevated: bool,
 }
 
 impl Updater<'_> {
@@ -104,6 +121,9 @@ impl Updater<'_> {
             display(current.as_ref()),
             latest.version
         );
+        if let Some(code) = self.install_elevated_if_needed(&latest.version, None)? {
+            return Ok(code);
+        }
         self.install_release(&latest)?;
         Ok(ExitCode::SUCCESS)
     }
@@ -128,6 +148,9 @@ impl Updater<'_> {
             if !self.confirm(&version, yes)? {
                 return Ok(ExitCode::SUCCESS);
             }
+            if let Some(code) = self.install_elevated_if_needed(&version, Some(&file))? {
+                return Ok(code);
+            }
             self.finish(&package, &version)?;
             return Ok(ExitCode::SUCCESS);
         }
@@ -138,6 +161,9 @@ impl Updater<'_> {
         };
         if !self.confirm(&release.version, yes)? {
             return Ok(ExitCode::SUCCESS);
+        }
+        if let Some(code) = self.install_elevated_if_needed(&release.version, None)? {
+            return Ok(code);
         }
         self.install_release(&release)?;
         Ok(ExitCode::SUCCESS)
@@ -171,6 +197,85 @@ impl Updater<'_> {
             );
         }
         Ok(ExitCode::SUCCESS)
+    }
+
+    fn recover(&self) -> Result<ExitCode> {
+        if !self.install.was_interrupted() {
+            println!("Nothing to undo: the last update finished.");
+            return Ok(ExitCode::SUCCESS);
+        }
+        if let Some(code) = self.elevate_if_needed(vec!["recover".into()])? {
+            return Ok(code);
+        }
+        self.install.recover()?;
+        println!(
+            "The last update didn't finish, so the previous version of DDLCDesktop was restored."
+        );
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// Installs `version` as administrator if the install folder needs it.
+    fn install_elevated_if_needed(
+        &self,
+        version: &Version,
+        file: Option<&Path>,
+    ) -> Result<Option<ExitCode>> {
+        // The elevated copy gets an exact version and `--yes` (the user has already been
+        // asked).
+        let mut args: Vec<OsString> =
+            vec!["install".into(), version.to_string().into(), "--yes".into()];
+        if let Some(file) = file {
+            args.push("--file".into());
+            args.push(std::path::absolute(file)?.into());
+        }
+        self.elevate_if_needed(args)
+    }
+
+    /// When the install folder needs administrator rights, runs the updater command
+    /// `args` in a copy started as administrator and returns its result. `None` means no
+    /// elevation is needed and the command can go ahead here.
+    ///
+    /// The elevated copy never gets `--restart`: DDLCDesktop is started again from this
+    /// process so it doesn't run as administrator.
+    fn elevate_if_needed(&self, mut args: Vec<OsString>) -> Result<Option<ExitCode>> {
+        if self.install.can_write() {
+            return Ok(None);
+        }
+        let dir = std::path::absolute(self.install.dir())?;
+        if self.elevated {
+            bail!("Can't write to {} even as administrator.", dir.display());
+        }
+        println!(
+            "Changing DDLCDesktop in {} needs administrator permission. Asking for it...",
+            dir.display()
+        );
+
+        // An elevated process doesn't get this one's environment, so pass the releases
+        // folder on even if it came from DDLC_UPDATER_RELEASES.
+        if let Some(dir) = &self.releases_dir {
+            args.push("--releases-dir".into());
+            args.push(std::path::absolute(dir)?.into());
+        }
+        if self.prerelease {
+            args.push("--prerelease".into());
+        }
+        args.extend([
+            "--repo".into(),
+            self.repo.clone().into(),
+            "--dir".into(),
+            dir.into(),
+            "--elevated".into(),
+        ]);
+
+        match elevate::run_elevated(&args)? {
+            0 => Ok(Some(ExitCode::SUCCESS)),
+            code => {
+                eprintln!(
+                    "That didn't work (exit code {code}). See the administrator window for details."
+                );
+                Ok(Some(ExitCode::from(2)))
+            }
+        }
     }
 
     /// Checks `version` can be installed, asking first if it would reinstall or
@@ -234,6 +339,9 @@ impl Updater<'_> {
         self.install.wait_for_app_exit(APP_EXIT_TIMEOUT, || {
             println!("Waiting for DDLCDesktop to close...")
         })?;
+        if self.install.recover()? {
+            println!("The last update didn't finish, so it was undone first.");
+        }
         println!("Installing...");
         self.install.apply(package, version)?;
         println!("DDLCDesktop {version} installed.");

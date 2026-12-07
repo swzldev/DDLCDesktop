@@ -18,7 +18,8 @@ mod colors {
     pub const BUTTON: Rgba = Rgba::new(0.333, 0.137, 0.137, 1.0);
     pub const BUTTON_HOVER: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.65);
     pub const BUTTON_DISABLED: Rgba = Rgba::new(0.333, 0.137, 0.137, 0.35);
-    pub const DIALOGUE_OUTLINE: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.3);
+    /// `#502F3F`
+    pub const DIALOGUE_OUTLINE: Rgba = Rgba::new(0.314, 0.184, 0.247, 1.0);
     pub const POPUP_OPTION_OUTLINE: Rgba = Rgba::new(0.733, 0.333, 0.6, 1.0);
     pub const POPUP_OPTION_OUTLINE_HOVER: Rgba = Rgba::new(1.0, 0.666, 0.8, 1.0);
     /// DDLC's choice button text: `#000`, `#fa9` when hovered.

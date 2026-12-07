@@ -15,6 +15,9 @@ pub struct Typewriter {
     timer: f32,
     chars_per_second: f32,
     typing: bool,
+    /// For looping text (the "thinking" dots): how many `char`s stay shown when it
+    /// starts over. `None` for normal text, which stops once fully typed.
+    loop_from: Option<usize>,
 }
 
 impl Default for Typewriter {
@@ -26,6 +29,7 @@ impl Default for Typewriter {
             timer: 0.0,
             chars_per_second: 50.0,
             typing: false,
+            loop_from: None,
         }
     }
 }
@@ -42,6 +46,17 @@ impl Typewriter {
         self.shown = 0;
         self.timer = 0.0;
         self.typing = true;
+        self.loop_from = None;
+    }
+
+    /// Shows `prefix` at once, types `text` after it, and keeps typing `text` again from
+    /// the start of it until something else is said. Used for "thinking" indicators like
+    /// `"... "` or `"Checking for updates... "`.
+    pub fn say_looping(&mut self, prefix: &str, text: &str) {
+        self.say(&format!("{prefix}{text}"));
+        let start = prefix.chars().count();
+        self.shown = start;
+        self.loop_from = Some(start);
     }
 
     /// Shows `text` fully, without the typing effect.
@@ -53,9 +68,10 @@ impl Typewriter {
         self.shown = self.total;
         self.timer = 0.0;
         self.typing = false;
+        self.loop_from = None;
     }
 
-    /// Skips to the end of the current text.
+    /// Skips to the end of the current text (looping text starts over on the next tick).
     pub fn finish(&mut self) {
         self.shown = self.total;
         self.timer = 0.0;
@@ -74,6 +90,10 @@ impl Typewriter {
                 self.timer -= per_char;
                 self.shown += 1;
             }
+        } else if let Some(start) = self.loop_from {
+            self.shown = start;
+            self.timer = 0.0;
+            self.typing = true;
         } else {
             self.typing = false;
         }
@@ -184,6 +204,30 @@ mod tests {
         t.tick(1.0);
         assert_eq!(t.visible(), "héllo");
         t.tick(0.0);
+        assert!(!t.is_typing());
+    }
+
+    #[test]
+    fn looping_text_starts_over_after_prefix() {
+        let mut t = Typewriter::default();
+        t.set_speed(2.0);
+        t.say_looping("Checking for updates", "..");
+        assert_eq!(t.visible(), "Checking for updates");
+        t.tick(0.5);
+        assert_eq!(t.visible(), "Checking for updates.");
+        t.tick(0.5);
+        assert_eq!(t.visible(), "Checking for updates..");
+        // Fully typed: the next tick starts the dots again.
+        t.tick(0.0);
+        assert_eq!(t.visible(), "Checking for updates");
+        assert!(t.is_typing());
+        t.tick(0.5);
+        assert_eq!(t.visible(), "Checking for updates.");
+
+        // Saying anything else stops the loop.
+        t.say_immediately("Hi");
+        t.tick(1.0);
+        assert_eq!(t.visible(), "Hi");
         assert!(!t.is_typing());
     }
 

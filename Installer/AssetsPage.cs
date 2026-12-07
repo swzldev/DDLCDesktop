@@ -22,6 +22,12 @@ namespace Installer
         public bool CanButtonLeft() => true;
         public void OnEnterPage()
         {
+            // Already chosen (going back, or restarted as administrator to use it).
+            if (!string.IsNullOrEmpty(ctx.ddlcFolder) && IsValidDDLCDir(ctx.ddlcFolder))
+            {
+                TryUseDDLC(ctx.ddlcFolder, null);
+                return;
+            }
             TryFindDDLC();
         }
         public void OnLeavePage() { }
@@ -32,6 +38,9 @@ namespace Installer
             this.ctx = ctx;
             InitializeComponent();
         }
+
+        /// <summary>The archives the game assets are extracted from.</summary>
+        internal static readonly string[] RequiredRpas = ["images.rpa", "audio.rpa", "fonts.rpa"];
 
         private static bool IsValidDDLCDir(string folder)
         {
@@ -60,6 +69,48 @@ namespace Installer
             return true;
         }
 
+        /// <summary>The first archive this DDLC copy is missing, or null if it has them all.</summary>
+        private static string? MissingArchive(string folder) =>
+            RequiredRpas.FirstOrDefault(rpa => !File.Exists(Path.Combine(folder, "game", rpa)));
+
+        /// <summary>
+        /// Whether the installer can use this DDLC copy with its current rights. It reads the
+        /// .rpa archives and unpacks them inside the game folder, so it needs both read and
+        /// write access there.
+        /// </summary>
+        private static bool HasAccess(string folder)
+        {
+            string gameFolder = Path.Combine(folder, "game");
+            return RequiredRpas.All(rpa => FolderAccess.CanReadFile(Path.Combine(gameFolder, rpa)))
+                && FolderAccess.CanWrite(gameFolder);
+        }
+
+        /// <summary>
+        /// Uses <paramref name="folder"/> if it is complete and accessible. If it needs
+        /// administrator permission, offers to restart the installer as administrator.
+        /// <paramref name="foundVia"/> says how it was found, for the messages.
+        /// </summary>
+        private bool TryUseDDLC(string folder, string? foundVia)
+        {
+            string prefix = foundVia == null ? "" : $"DDLC was found through {foundVia}, but it can't be used. ";
+            string? missing = MissingArchive(folder);
+            if (missing != null)
+            {
+                MessageBox.Show($"{prefix}This DDLC installation is missing game\\{missing}:\r\n{folder}\r\n\r\nPlease choose a complete copy of DDLC.", "DDLC Incomplete", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                UpdateCanContinue();
+                return false;
+            }
+            if (!HasAccess(folder))
+            {
+                string problem = $"{prefix}The installer needs to read and write files in this DDLC folder, which needs administrator permission:\r\n{folder}";
+                Elevation.OfferRestart(problem, ctx.ToArgs(InstallerContext.AssetsPage, ddlcFolder: folder));
+                UpdateCanContinue();
+                return false;
+            }
+            SetDDLCDir(folder);
+            return true;
+        }
+
         private void TryFindDDLC()
         {
             string? steamPath = GetSteamInstallPath();
@@ -76,7 +127,7 @@ namespace Installer
                 string ddlcPath = Path.Combine(library, "steamapps", "common", "Doki Doki Literature Club");
                 if (IsValidDDLCDir(ddlcPath))
                 {
-                    SetDDLCDir(ddlcPath);
+                    TryUseDDLC(ddlcPath, "Steam");
                     return;
                 }
             }
@@ -139,8 +190,7 @@ namespace Installer
             {
                 if (IsValidDDLCDir(fbd.SelectedPath))
                 {
-                    string gf = fbd.SelectedPath;
-                    SetDDLCDir(gf);
+                    TryUseDDLC(fbd.SelectedPath, null);
                 }
                 else
                 {

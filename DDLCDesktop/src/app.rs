@@ -37,19 +37,28 @@ pub enum AppEvent {
 
 /// Frame interval while something is animating.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+/// Longest time one tick may advance animations by. A slow frame (such as one that loads
+/// new sprites) then slows the typing down for a moment, instead of skipping a chunk of
+/// text that was never shown.
+const MAX_TICK: f32 = 0.05;
 /// Pixels the cursor must move with the button held before a click becomes a drag.
 const DRAG_THRESHOLD: f64 = 4.0;
 const FALLBACK_DISPLAY: (i32, i32) = (1920, 1080);
 
-pub fn run(paths: AppPaths) -> Result<()> {
+/// Runs the app. `notice` is shown in a popup once the window is up.
+pub fn run(paths: AppPaths, notice: Option<&'static str>) -> Result<()> {
     paths.verify_assets()?;
-    write_manifest(&paths);
+    // While an unfinished update is still there, manifest.json is the updater's to fix.
+    if !crate::services::updater::update_interrupted(paths.root()) {
+        write_manifest(&paths);
+    }
 
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .context("failed to create the event loop")?;
     let mut app = App {
         paths,
+        notice,
         proxy: event_loop.create_proxy(),
         running: None,
         error: None,
@@ -64,7 +73,7 @@ pub fn run(paths: AppPaths) -> Result<()> {
 
 /// `manifest.json` tells the updater which version is installed.
 fn write_manifest(paths: &AppPaths) {
-    let manifest = serde_json::json!({ "version": env!("CARGO_PKG_VERSION") });
+    let manifest = serde_json::json!({ "version": crate::VERSION });
     if let Err(e) = crate::util::write_json_atomic(&paths.manifest_file(), &manifest) {
         log::warn!("Failed to write manifest.json: {e}");
     }
@@ -72,6 +81,7 @@ fn write_manifest(paths: &AppPaths) {
 
 struct App {
     paths: AppPaths,
+    notice: Option<&'static str>,
     proxy: EventLoopProxy<AppEvent>,
     running: Option<Running>,
     error: Option<anyhow::Error>,
@@ -102,6 +112,9 @@ struct Running {
     applied_geometry: Option<Geometry>,
     visible: bool,
     last_tick: Instant,
+    /// Whether the loop has been sleeping until the next event (nothing animating). That
+    /// wait isn't animation time: counting it made text start several characters in.
+    idle: bool,
 }
 
 impl ApplicationHandler<AppEvent> for App {
@@ -110,7 +123,12 @@ impl ApplicationHandler<AppEvent> for App {
             return;
         }
         match Running::start(&self.paths, self.proxy.clone(), event_loop) {
-            Ok(running) => self.running = Some(running),
+            Ok(mut running) => {
+                if let Some(notice) = self.notice.take() {
+                    running.controller.notify(notice);
+                }
+                self.running = Some(running);
+            }
             Err(e) => {
                 self.error = Some(e);
                 event_loop.exit();
@@ -211,10 +229,11 @@ impl ApplicationHandler<AppEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(app) = &mut self.running else { return };
         app.update(event_loop);
-        if app.controller.is_animating() {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FRAME_INTERVAL));
-        } else {
+        app.idle = !app.controller.is_animating();
+        if app.idle {
             event_loop.set_control_flow(ControlFlow::Wait);
+        } else {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FRAME_INTERVAL));
         }
     }
 }
@@ -287,6 +306,7 @@ impl Running {
             applied_geometry: None,
             visible: true,
             last_tick: Instant::now(),
+            idle: false,
         };
         running.redraw();
         running.presenter.show(false);
@@ -295,7 +315,11 @@ impl Running {
 
     fn update(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let dt = (now - self.last_tick).as_secs_f32().min(0.25);
+        let dt = if self.idle {
+            0.0
+        } else {
+            (now - self.last_tick).as_secs_f32().min(MAX_TICK)
+        };
         self.last_tick = now;
 
         self.controller.tick(dt);

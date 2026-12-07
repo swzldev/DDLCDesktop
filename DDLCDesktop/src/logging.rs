@@ -73,5 +73,5 @@ pub fn init(path: &Path) {
         log::set_max_level(LevelFilter::Debug);
     }
 
-    log::info!("=== DDLC Desktop {} started ===", env!("CARGO_PKG_VERSION"));
+    log::info!("=== DDLC Desktop {} started ===", crate::VERSION);
 }

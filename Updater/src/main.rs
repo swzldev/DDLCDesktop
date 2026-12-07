@@ -4,6 +4,7 @@
 //! * [`commands`] – what each command does
 //! * [`github`]   – release lookup through the GitHub API
 //! * [`download`] – streamed, verified downloads
+//! * [`elevate`]  – re-running as administrator for protected folders
 //! * [`package`]  – unpacking release zips
 //! * [`install`]  – the install folder: apply with rollback, relaunch the app
 //! * [`manifest`] – the installed version (`manifest.json`)
@@ -14,6 +15,7 @@ mod cli;
 mod commands;
 mod console;
 mod download;
+mod elevate;
 mod github;
 mod install;
 mod manifest;
@@ -25,14 +27,16 @@ use std::time::Duration;
 
 use clap::Parser;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Command};
 use crate::install::Install;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let install = cli.dir.clone().map_or_else(Install::locate, Install::new);
     let restart = cli.restart;
-    // A previous update leaves its old updater behind (it was running at the time).
+    let recovering = matches!(cli.command, Some(Command::Recover));
+    // A previous update leaves its old updater behind (it was running at the time). An
+    // update that stopped partway is left for `recover` (or undone before installing).
     install.clean_leftovers();
 
     let code = match commands::run(cli, &install) {
@@ -45,13 +49,20 @@ fn main() -> ExitCode {
     };
 
     if restart {
-        relaunch(&install);
+        // Tells the app what happened, so it can tell the user. These flags are read by
+        // DDLCDesktop (services/updater.rs).
+        let args: &[&str] = match recovering {
+            false => &[],
+            true if install.was_interrupted() => &["--update-recovery-failed"],
+            true => &["--update-restored"],
+        };
+        relaunch(&install, args);
     }
     code
 }
 
 /// Starts DDLCDesktop again (the app quits when it hands over to the updater).
-fn relaunch(install: &Install) {
+fn relaunch(install: &Install, args: &[&str]) {
     if !install.app_exe().is_file() {
         return;
     }
@@ -62,7 +73,7 @@ fn relaunch(install: &Install) {
     {
         return;
     }
-    if let Err(e) = install.launch_app() {
+    if let Err(e) = install.launch_app(args) {
         eprintln!("Couldn't start DDLCDesktop: {e}");
     }
 }

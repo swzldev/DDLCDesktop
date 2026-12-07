@@ -17,6 +17,17 @@ namespace Installer
         public bool CanButtonLeft() => true;
         public void OnEnterPage()
         {
+            createStartMenuShortcut.Checked = ctx.createStartMenuShortcut;
+            createDesktopShortcut.Checked = ctx.createDesktopShortcut;
+
+            // Restarted as administrator to install into this folder.
+            if (!string.IsNullOrEmpty(ctx.requestedInstallFolder))
+            {
+                string folder = ctx.requestedInstallFolder;
+                ctx.requestedInstallFolder = string.Empty;
+                UseFolder(folder);
+                return;
+            }
             SetDefaultInstallPath();
         }
         public void OnLeavePage() { }
@@ -28,7 +39,7 @@ namespace Installer
             InitializeComponent();
         }
 
-        private static bool ValidateInstallPath(string folder, out string? finalInstallPath, bool displayErrors = true)
+        private bool ValidateInstallPath(string folder, out string? finalInstallPath, bool displayErrors = true)
         {
             finalInstallPath = null;
             if (string.IsNullOrEmpty(folder))
@@ -43,6 +54,19 @@ namespace Installer
                 return false;
             }
 
+            // Installing creates (or overwrites) the DDLCDesktop folder inside the chosen one.
+            string target = Path.Combine(folder, "DDLCDesktop");
+            if (!FolderAccess.CanWrite(Directory.Exists(target) ? target : folder))
+            {
+                if (displayErrors)
+                {
+                    Elevation.OfferRestart(
+                        $"Installing DDLCDesktop in this folder needs administrator permission:\r\n{folder}",
+                        ctx.ToArgs(InstallerContext.OptionsPage, installFolder: folder));
+                }
+                return false;
+            }
+
             if (folder.Contains("OneDrive", StringComparison.OrdinalIgnoreCase))
             {
                 if (!displayErrors) return false;
@@ -53,7 +77,7 @@ namespace Installer
                 }
             }
 
-            finalInstallPath = Path.Combine(folder, "DDLCDesktop");
+            finalInstallPath = target;
             return true;
         }
 
@@ -99,23 +123,30 @@ namespace Installer
             FolderBrowserDialog fbd = new();
             if (fbd.ShowDialog() == DialogResult.OK)
             {
-                if (ValidateInstallPath(fbd.SelectedPath, out string? finalPath, true))
-                {
-                    if (Directory.Exists(finalPath))
-                    {
-                        var res = MessageBox.Show("A DDLCDesktop installation has been detected in the selected folder. Do you want to overwrite it?", "Installation Detected", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                        if (res != DialogResult.Yes)
-                        {
-                            return;
-                        }
-                    }
+                UseFolder(fbd.SelectedPath);
+            }
+        }
 
-                    UpdateInstallPath(finalPath!);
-                }
-                else
+        /// <summary>Installs into <paramref name="folder"/> if it can be used, asking before overwriting.</summary>
+        private void UseFolder(string folder)
+        {
+            if (ValidateInstallPath(folder, out string? finalPath, true))
+            {
+                if (Directory.Exists(finalPath))
                 {
-                    UpdateCanInstall();
+                    var res = MessageBox.Show("A DDLCDesktop installation has been detected in the selected folder. Do you want to overwrite it?", "Installation Detected", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    if (res != DialogResult.Yes)
+                    {
+                        UpdateCanInstall();
+                        return;
+                    }
                 }
+
+                UpdateInstallPath(finalPath!);
+            }
+            else
+            {
+                UpdateCanInstall();
             }
         }
 
@@ -129,9 +160,5 @@ namespace Installer
             ctx.createDesktopShortcut = createDesktopShortcut.Checked;
         }
 
-        private void installFonts_CheckedChanged(object sender, EventArgs e)
-        {
-            ctx.installDDLCFonts = installFonts.Checked;
-        }
     }
 }

@@ -38,8 +38,32 @@ fn lines(items: &[(&str, &str, &str, &str)]) -> Vec<Line> {
 
 pub const DISCORD_INVITE: &str = "https://discord.gg/CyerbjvyMb";
 
+/// Shown before anything else on first run, as Team Salvato's IP guidelines require of
+/// fan works: not affiliated, finish the original first, and where to get it.
+const DISCLAIMER: [(&str, &str, &str, &str); 2] = [
+    (
+        "Disclaimer: DDLC Desktop is a fan-made project. It is not affiliated with or endorsed by Team Salvato or Doki Doki Literature Club.",
+        "c",
+        "1",
+        "1",
+    ),
+    (
+        "This mod may contain spoilers, please play and finish Doki Doki Literature Club before using DDLC Desktop. You can download it for free at ddlc.moe.",
+        "d",
+        "1",
+        "1",
+    ),
+];
+
+/// Shown once: at the start of the first-run setup, or on its own to installs from
+/// before the disclaimer existed.
+pub fn disclaimer() -> Vec<Line> {
+    lines(&DISCLAIMER)
+}
+
 pub fn firstrun_part1() -> Vec<Line> {
-    lines(&[
+    let mut story = Vec::new();
+    story.extend(lines(&[
         ("\"...\"", "c", "1", "1"),
         ("\"Hello?\"", "p", "1", "1"),
         ("\"This is... New...\"", "o", "1", "1"),
@@ -66,7 +90,8 @@ pub fn firstrun_part1() -> Vec<Line> {
         ("\"If you wouldn't mind.\"", "e", "1", "1"),
         ("\"Could you please tell me your name?\"", "d", "1", "1"),
         ("\"I would really appreciate it!\"", "j", "2", "2"),
-    ])
+    ]));
+    story
 }
 
 pub fn firstrun_part2(name: &str) -> Vec<Line> {
@@ -135,24 +160,6 @@ pub fn firstrun_part4() -> Vec<Line> {
         ("- Swazy", "n", "1", "1"),
         ("\"Wait what did I just say?\"", "o", "1", "1"),
     ])
-}
-
-pub fn update_available(name: &str) -> Vec<Line> {
-    vec![
-        Line::new(format!("\"Hey {name}!\""), "j", "2", "2"),
-        Line::new(
-            "\"It looks like a new update has been released.\"",
-            "k",
-            "1",
-            "1",
-        ),
-        Line::new(
-            "\"Would you like to download it? It will only take a second!\"",
-            "b",
-            "2",
-            "1",
-        ),
-    ]
 }
 
 pub fn error(user_name: &str, message: &str) -> Vec<Line> {

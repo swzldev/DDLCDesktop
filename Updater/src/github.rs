@@ -1,5 +1,8 @@
-//! Release lookup through the GitHub REST API.
+//! Release lookup through the GitHub REST API, or in a local folder of release zips (for
+//! testing updates without publishing a release).
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -27,6 +30,7 @@ pub struct Release {
 #[derive(Debug, Clone)]
 pub struct Asset {
     pub name: String,
+    /// A web address, or `file:<path>` for a zip in a local releases folder.
     pub url: String,
     pub size: u64,
     /// Lower-case hex SHA-256, when GitHub provides one.
@@ -54,10 +58,12 @@ pub struct GitHub {
     client: Client,
     repo: String,
     token: Option<String>,
+    /// Read releases from this folder instead of GitHub.
+    local: Option<PathBuf>,
 }
 
 impl GitHub {
-    pub fn new(repo: &str) -> Result<Self> {
+    pub fn new(repo: &str, local: Option<&Path>) -> Result<Self> {
         let client = Client::builder()
             .user_agent(concat!("DDLCDesktop-Updater/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
@@ -72,7 +78,16 @@ impl GitHub {
             client,
             repo: repo.to_string(),
             token,
+            local: local.map(Path::to_path_buf),
         })
+    }
+
+    /// Where releases come from, for messages.
+    fn source(&self) -> String {
+        match &self.local {
+            Some(dir) => dir.display().to_string(),
+            None => self.repo.clone(),
+        }
     }
 
     pub fn client(&self) -> &Client {
@@ -81,6 +96,9 @@ impl GitHub {
 
     /// All published releases with a version tag, newest first.
     pub fn releases(&self) -> Result<Vec<Release>> {
+        if let Some(dir) = &self.local {
+            return local_releases(dir);
+        }
         let url = format!(
             "https://api.github.com/repos/{}/releases?per_page=100",
             self.repo
@@ -114,15 +132,48 @@ impl GitHub {
         self.releases()?
             .into_iter()
             .find(|r| include_prerelease || !r.prerelease)
-            .with_context(|| format!("No releases found in {}", self.repo))
+            .with_context(|| format!("No releases found in {}", self.source()))
     }
 
     pub fn release(&self, version: &Version) -> Result<Release> {
         self.releases()?
             .into_iter()
             .find(|r| &r.version == version)
-            .with_context(|| format!("There is no release {} in {}", version.tag(), self.repo))
+            .with_context(|| format!("There is no release {} in {}", version.tag(), self.source()))
     }
+}
+
+/// The `DDLCDesktop-v<version>.zip` files in `dir`, as releases, newest first. A version
+/// with a pre-release part (`2.2.0-test.1`) counts as a pre-release.
+fn local_releases(dir: &Path) -> Result<Vec<Release>> {
+    let entries = fs::read_dir(dir)
+        .with_context(|| format!("Couldn't read releases from {}", dir.display()))?;
+    let mut releases = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = name
+            .strip_prefix("DDLCDesktop-")
+            .and_then(|rest| rest.strip_suffix(".zip"))
+            .and_then(|v| Version::parse(v).ok())
+        else {
+            continue;
+        };
+        let path = std::path::absolute(entry.path())?;
+        releases.push(Release {
+            prerelease: version.is_prerelease(),
+            version,
+            page: dir.display().to_string(),
+            assets: vec![Asset {
+                url: format!("file:{}", path.display()),
+                size: entry.metadata()?.len(),
+                sha256: None,
+                name,
+            }],
+        });
+    }
+    releases.sort_by(|a, b| b.version.cmp(&a.version));
+    Ok(releases)
 }
 
 fn check_status(response: Response, repo: &str) -> Result<Response> {
@@ -197,6 +248,36 @@ impl RawRelease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_local_releases_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "DDLCDesktop-v2.1.0.zip",
+            "DDLCDesktop-v2.2.0-test.1.zip",
+            "DDLCDesktop-v2.1.5.zip",
+            "notes.txt",
+            "DDLCDesktop-latest.zip",
+        ] {
+            fs::write(dir.path().join(name), b"zip").unwrap();
+        }
+        let source = GitHub::new(DEFAULT_REPO, Some(dir.path())).unwrap();
+
+        let versions: Vec<String> = source
+            .releases()
+            .unwrap()
+            .iter()
+            .map(|r| r.version.to_string())
+            .collect();
+        assert_eq!(versions, ["2.2.0-test.1", "2.1.5", "2.1.0"]);
+
+        assert_eq!(source.latest(false).unwrap().version, Version::new(2, 1, 5));
+        let beta = source.latest(true).unwrap();
+        assert!(beta.prerelease);
+        let package = beta.package().unwrap();
+        assert!(package.url.starts_with("file:"));
+        assert_eq!(package.size, 3);
+    }
 
     #[test]
     fn parses_releases_and_finds_package() {

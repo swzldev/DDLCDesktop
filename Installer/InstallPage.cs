@@ -35,7 +35,6 @@ namespace Installer
             ExtractInstallerFiles();
             ExtractRPAs();
             CreateShortcuts();
-            InstallFonts();
             mf.NextPage();
         }
 
@@ -116,8 +115,7 @@ namespace Installer
 
                 // Run on images.rpa
                 string ddlcGameFolder = Path.Combine(ctx.ddlcFolder, "game");
-                string[] rpaFiles = ["images.rpa", "audio.rpa", "fonts.rpa"];
-                foreach (string rpaFile in rpaFiles)
+                foreach (string rpaFile in AssetsPage.RequiredRpas)
                 {
                     string path = Path.Combine(ddlcGameFolder, rpaFile);
                     if (File.Exists(path))
@@ -158,10 +156,10 @@ namespace Installer
                 string destGuiFolder = Path.Combine(assetsFolder, "gui");
                 string destSfxFolder = Path.Combine(assetsFolder, "sfx");
                 string destBgmFolder = Path.Combine(assetsFolder, "bgm");
-                Directory.Move(imagesFolder, destImagesFolder);
-                Directory.Move(guiFolder, destGuiFolder);
-                Directory.Move(sfxFolder, destSfxFolder);
-                Directory.Move(bgmFolder, destBgmFolder);
+                FolderMove.Move(imagesFolder, destImagesFolder);
+                FolderMove.Move(guiFolder, destGuiFolder);
+                FolderMove.Move(sfxFolder, destSfxFolder);
+                FolderMove.Move(bgmFolder, destBgmFolder);
                 installProgress.Value = 6;
                 Application.DoEvents();
             }
@@ -202,41 +200,34 @@ namespace Installer
                 // Get paths
                 string executablePath = Path.Combine(ctx.installPath, "DDLCDesktop.exe");
                 string desktopPath = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                // Start Menu\Programs\DDLCDesktop (the uninstaller removes this folder)
                 string startMenuPath = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "Microsoft", "Windows", "Start Menu", "Programs", "DDLCDesktop"
-                );
-
-                // Create Start Menu folder if it doesn't exist
-                if (!Directory.Exists(startMenuPath))
-                {
-                    Directory.CreateDirectory(startMenuPath);
-                }
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs), "DDLCDesktop");
 
                 // Create shortcuts using Shell.Link COM object
                 dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
 
-                // Desktop shortcut
-                string desktopShortcutPath = Path.Combine(desktopPath, "DDLC Desktop.lnk");
-                dynamic desktopShortcut = shell.CreateShortcut(desktopShortcutPath);
-                desktopShortcut.TargetPath = executablePath;
-                desktopShortcut.WorkingDirectory = ctx.installPath;
-                desktopShortcut.Description = "DDLC Desktop";
-                desktopShortcut.IconLocation = executablePath;
-                desktopShortcut.Save();
+                void CreateShortcut(string shortcutPath)
+                {
+                    dynamic shortcut = shell.CreateShortcut(shortcutPath);
+                    shortcut.TargetPath = executablePath;
+                    shortcut.WorkingDirectory = ctx.installPath;
+                    shortcut.Description = "DDLC Desktop";
+                    shortcut.IconLocation = executablePath;
+                    shortcut.Save();
+                    Marshal.FinalReleaseComObject(shortcut);
+                }
 
-                // Start Menu shortcut
-                string startMenuShortcutPath = Path.Combine(startMenuPath, "DDLC Desktop.lnk");
-                dynamic startMenuShortcut = shell.CreateShortcut(startMenuShortcutPath);
-                startMenuShortcut.TargetPath = executablePath;
-                startMenuShortcut.WorkingDirectory = ctx.installPath;
-                startMenuShortcut.Description = "DDLC Desktop";
-                startMenuShortcut.IconLocation = executablePath;
-                startMenuShortcut.Save();
+                if (ctx.createDesktopShortcut)
+                {
+                    CreateShortcut(Path.Combine(desktopPath, "DDLC Desktop.lnk"));
+                }
+                if (ctx.createStartMenuShortcut)
+                {
+                    Directory.CreateDirectory(startMenuPath);
+                    CreateShortcut(Path.Combine(startMenuPath, "DDLC Desktop.lnk"));
+                }
 
-                // Clean up COM objects
-                Marshal.FinalReleaseComObject(desktopShortcut);
-                Marshal.FinalReleaseComObject(startMenuShortcut);
                 Marshal.FinalReleaseComObject(shell);
             }
             catch (Exception ex)
@@ -246,31 +237,5 @@ namespace Installer
             }
         }
 
-        private void InstallFonts()
-        {
-            if (!ctx.installDDLCFonts)
-            {
-                return;
-            }
-            installStatusLabel.Text = "Installing fonts...";
-            try
-            {
-                string fontsSourceFolder = Path.Combine(ctx.installPath, "assets", "gui", "font");
-                string fontsDestFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
-                foreach (string fontFile in Directory.GetFiles(fontsSourceFolder))
-                {
-                    string destPath = Path.Combine(fontsDestFolder, Path.GetFileName(fontFile));
-                    if (!File.Exists(destPath))
-                    {
-                        File.Copy(fontFile, destPath);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("An error occurred while installing fonts: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                Application.Exit();
-            }
-        }
     }
 }

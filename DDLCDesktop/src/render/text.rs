@@ -10,9 +10,12 @@ use std::path::Path;
 use std::ops::Range;
 
 use cosmic_text::{
-    Attrs, Buffer, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
+    Attrs, Buffer, Command, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
 };
-use tiny_skia::{FilterQuality, Paint, Pixmap, PixmapPaint, Rect, Transform};
+use tiny_skia::{
+    FillRule, FilterQuality, LineCap, LineJoin, Paint, Path as SkPath, PathBuilder, Pixmap,
+    PixmapPaint, Rect, Stroke, Transform,
+};
 
 use super::frame::{Align, PixelRect, Rgba, TextItem};
 
@@ -20,7 +23,8 @@ use super::frame::{Align, PixelRect, Rgba, TextItem};
 const FONT_PREFERENCE: [&str; 3] = ["Aller", "Segoe UI", "Arial"];
 /// Background of selected text (DDLC's pink-purple accent).
 const SELECTION: Rgba = Rgba::new(0.733, 0.333, 0.6, 0.6);
-/// Number of offset copies used to draw outlines (matches the original).
+/// Number of offset copies used to draw outlines when a glyph has no vector outline
+/// (e.g. colour emoji). Normal text gets a real stroke instead.
 const OUTLINE_SAMPLES: usize = 16;
 
 pub struct TextEngine {
@@ -153,7 +157,14 @@ impl TextEngine {
             }
         }
 
-        if !item.text.is_empty() {
+        let stroked = match outline {
+            Some((stroke, thickness)) if !item.text.is_empty() => self
+                .glyph_paths(&buffer, (left, top))
+                .map(|path| draw_stroked(canvas, &path, item.color, stroke, thickness))
+                .is_some(),
+            _ => false,
+        };
+        if !item.text.is_empty() && !stroked {
             let pad = outline.map_or(0.0, |(_, t)| t).ceil() as i32 + 1;
             if let Some(coverage) = self.rasterize(&buffer, (left, top), pad) {
                 if let Some((stroke, thickness)) = outline {
@@ -210,6 +221,49 @@ impl TextEngine {
         }
         fill_rect(canvas, caret.x, caret.y, caret.w, caret.h, item.color);
         Some(caret)
+    }
+
+    /// The vector outlines of every glyph, placed on the canvas. `None` if the text is
+    /// empty or any glyph has no outline (e.g. a bitmap emoji), so the caller can fall
+    /// back to rasterising.
+    fn glyph_paths(&mut self, buffer: &Buffer, origin: (f32, f32)) -> Option<SkPath> {
+        let mut path = PathBuilder::new();
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs {
+                let physical = glyph.physical(origin, 1.0);
+                // Same position the rasterised glyph would get: whole pixels plus the
+                // subpixel bin. Outlines are y-up from the baseline.
+                let x = physical.x as f32 + physical.cache_key.x_bin.as_float();
+                let y = run.line_y + physical.y as f32 - physical.cache_key.y_bin.as_float();
+                let commands = self
+                    .swash
+                    .get_outline_commands(&mut self.fonts, physical.cache_key)?;
+                let at = |px: f32, py: f32| (x + px, y - py);
+                for command in commands {
+                    match *command {
+                        Command::MoveTo(p) => {
+                            let (px, py) = at(p.x, p.y);
+                            path.move_to(px, py);
+                        }
+                        Command::LineTo(p) => {
+                            let (px, py) = at(p.x, p.y);
+                            path.line_to(px, py);
+                        }
+                        Command::QuadTo(c, p) => {
+                            let ((cx, cy), (px, py)) = (at(c.x, c.y), at(p.x, p.y));
+                            path.quad_to(cx, cy, px, py);
+                        }
+                        Command::CurveTo(c1, c2, p) => {
+                            let ((ax, ay), (bx, by), (px, py)) =
+                                (at(c1.x, c1.y), at(c2.x, c2.y), at(p.x, p.y));
+                            path.cubic_to(ax, ay, bx, by, px, py);
+                        }
+                        Command::Close => path.close(),
+                    }
+                }
+            }
+        }
+        path.finish()
     }
 
     fn rasterize(&mut self, buffer: &Buffer, origin: (f32, f32), pad: i32) -> Option<Coverage> {
@@ -317,10 +371,27 @@ fn caret_position(buffer: &Buffer, text: &str, offset: usize, line_height: f32) 
     line_end.unwrap_or((0.0, 0.0, line_height))
 }
 
-fn fill_rect(canvas: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: Rgba) {
-    let Some(rect) = Rect::from_xywh(x, y, w, h) else {
-        return;
+/// Draws text with a real outline: the glyph paths stroked `thickness` pixels out from
+/// the glyph edges in `stroke`, then filled with `fill` on top.
+fn draw_stroked(canvas: &mut Pixmap, path: &SkPath, fill: Rgba, stroke: Rgba, thickness: f32) {
+    let outline = Stroke {
+        // A stroke is centred on the edge, so it reaches out by half its width.
+        width: thickness * 2.0,
+        line_join: LineJoin::Round,
+        line_cap: LineCap::Round,
+        ..Stroke::default()
     };
+    canvas.stroke_path(path, &paint(stroke), &outline, Transform::identity(), None);
+    canvas.fill_path(
+        path,
+        &paint(fill),
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+}
+
+fn paint(color: Rgba) -> Paint<'static> {
     let mut paint = Paint::default();
     paint.set_color_rgba8(
         (color.r * 255.0).round() as u8,
@@ -328,7 +399,14 @@ fn fill_rect(canvas: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: Rgba) {
         (color.b * 255.0).round() as u8,
         (color.a * 255.0).round() as u8,
     );
-    canvas.fill_rect(rect, &paint, Transform::identity(), None);
+    paint
+}
+
+fn fill_rect(canvas: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: Rgba) {
+    let Some(rect) = Rect::from_xywh(x, y, w, h) else {
+        return;
+    };
+    canvas.fill_rect(rect, &paint(color), Transform::identity(), None);
 }
 
 /// Computes `(ascent + descent + line gap) / em` for a font family.

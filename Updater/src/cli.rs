@@ -23,6 +23,11 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "REPO", default_value = DEFAULT_REPO)]
     pub repo: String,
 
+    /// Use the release zips in this folder instead of GitHub, for testing updates without
+    /// publishing a release. Name them DDLCDesktop-v<version>.zip
+    #[arg(long, global = true, value_name = "DIR", env = "DDLC_UPDATER_RELEASES")]
+    pub releases_dir: Option<PathBuf>,
+
     /// Consider pre-releases (betas) too
     #[arg(long, global = true)]
     pub prerelease: bool,
@@ -30,6 +35,11 @@ pub struct Cli {
     /// Start DDLCDesktop when finished, whether or not anything was installed
     #[arg(long, global = true)]
     pub restart: bool,
+
+    /// Set on the copy of the updater started with administrator rights, so it never
+    /// tries to elevate again
+    #[arg(long, global = true, hide = true)]
+    pub elevated: bool,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -66,6 +76,10 @@ pub enum Command {
 
     /// List the releases that can be installed
     List,
+
+    /// Undo an update that stopped partway through (DDLCDesktop runs this when it finds
+    /// one)
+    Recover,
 }
 
 #[cfg(test)]
@@ -84,6 +98,8 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Upgrade)) && cli.restart);
         let cli = Cli::try_parse_from(["Updater", "check"]).unwrap();
         assert!(matches!(cli.command, Some(Command::Check { json: false })));
+        let cli = Cli::try_parse_from(["Updater", "recover", "--restart"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Recover)) && cli.restart);
         let cli = Cli::try_parse_from(["Updater", "install", "2.1.0", "-y"]).unwrap();
         assert!(matches!(
             cli.command,

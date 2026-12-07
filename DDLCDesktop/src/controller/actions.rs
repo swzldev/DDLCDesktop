@@ -54,6 +54,24 @@ impl Controller {
                 self.config.enable_window_controls = !self.config.enable_window_controls;
                 self.save_config();
             }
+            A::ToggleCheckUpdatesOnStart => {
+                self.config.check_updates_on_start = !self.config.check_updates_on_start;
+                self.save_config();
+            }
+            A::TogglePrereleases => {
+                self.config.include_prereleases = !self.config.include_prereleases;
+                self.save_config();
+            }
+            A::CheckForUpdatesNow => self.check_for_updates_now(),
+            A::OpenReleaseNotes => {
+                let url = crate::services::updater::RELEASES_URL;
+                if let Err(e) = crate::services::open_url(url) {
+                    log::warn!("Failed to open browser: {e}");
+                    self.show_message(&format!(
+                        "Failed to open web browser. Please visit {url} manually."
+                    ));
+                }
+            }
             A::SwitchCharacter(character) => self.switch_character(character),
             A::Edit(field) => self.begin_text_input(field),
 

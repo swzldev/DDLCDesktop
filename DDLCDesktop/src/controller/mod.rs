@@ -61,6 +61,8 @@ pub enum ShellCommand {
 pub enum PopupKind {
     Message,
     ConfirmUpdate,
+    /// The update check failed: retry or ignore it.
+    UpdateFailed,
     ConfirmPreset(String),
 }
 
@@ -86,6 +88,8 @@ pub struct Controller {
     services: Services,
     pending_reply: Option<PendingReply>,
     update_check: Option<UpdateCheck>,
+    /// The running check was asked for in settings, so "up to date" is worth saying.
+    update_check_manual: bool,
     update_checked: bool,
     presence_start: i64,
 
@@ -112,7 +116,8 @@ pub struct Controller {
     // flow
     in_setup: bool,
     setup_step: u32,
-    in_update: bool,
+    /// Showing the disclaimer on its own (see [`Config::disclaimer_shown`]).
+    in_disclaimer: bool,
     needs_awake: bool,
 
     commands: Vec<ShellCommand>,
@@ -140,6 +145,7 @@ impl Controller {
             services,
             pending_reply: None,
             update_check: None,
+            update_check_manual: false,
             update_checked: false,
             presence_start: now_unix(),
             look,
@@ -160,7 +166,7 @@ impl Controller {
             choice: None,
             in_setup: first_run,
             setup_step: 0,
-            in_update: false,
+            in_disclaimer: false,
             needs_awake: true,
             commands: Vec::new(),
         };
@@ -203,7 +209,6 @@ impl Controller {
         self.needs_awake
             || self.dialogue.is_typing()
             || self.phase == Phase::Thinking
-            || self.update_check.is_some()
             || (self.auto_mode && self.phase == Phase::Talking)
     }
 
@@ -213,10 +218,7 @@ impl Controller {
 
     /// The user clicked the character (not a button).
     pub fn click(&mut self) {
-        if self.popup.is_some()
-            || matches!(self.menu, Menu::Settings(_))
-            || self.update_check.is_some()
-        {
+        if self.popup.is_some() || matches!(self.menu, Menu::Settings(_)) {
             return;
         }
         match self.phase {
@@ -247,6 +249,11 @@ impl Controller {
         match popup.kind {
             PopupKind::Message => {}
             PopupKind::ConfirmUpdate => self.confirm_update(yes),
+            PopupKind::UpdateFailed => {
+                if yes {
+                    self.start_update_check(self.update_check_manual);
+                }
+            }
             PopupKind::ConfirmPreset(preset) => {
                 if yes {
                     self.config.behaviour_preset = preset;
@@ -278,9 +285,6 @@ impl Controller {
 
         match self.phase {
             Phase::Thinking => {
-                if !self.dialogue.is_typing() {
-                    self.display_think();
-                }
                 let result = self.pending_reply.as_ref().and_then(PendingReply::poll);
                 if let Some(result) = result {
                     self.pending_reply = None;
@@ -310,19 +314,21 @@ impl Controller {
             self.show_setup_step();
             return;
         }
+        if !self.config.disclaimer_shown {
+            self.show_disclaimer();
+            return;
+        }
         self.show_main_menu();
 
-        if !self.update_checked && self.services.updater.is_installed() {
+        // The check runs in the background; its result shows as a popup when it's in.
+        if !self.update_checked
+            && self.config.check_updates_on_start
+            && self.services.updater.is_installed()
+        {
             self.update_checked = true;
-            self.update_check = Some(
-                self.services
-                    .updater
-                    .check_async(self.services.waker.clone()),
-            );
-            self.display_think();
-        } else {
-            self.begin_think(Interaction::WindowOpen);
+            self.start_update_check(false);
         }
+        self.begin_think(Interaction::WindowOpen);
     }
 
     fn begin_think(&mut self, interaction: Interaction) {
@@ -396,9 +402,14 @@ impl Controller {
     }
 
     fn display_think(&mut self) {
-        // slow "typing" of the dots while waiting
+        self.display_think_after("");
+    }
+
+    /// Shows `prefix` followed by the "thinking" dots, typed slowly over and over until
+    /// something else is said.
+    fn display_think_after(&mut self, prefix: &str) {
         self.dialogue.set_speed(2.0);
-        self.dialogue.say("... ");
+        self.dialogue.say_looping(prefix, "... ");
     }
 
     fn display_current_line(&mut self) {
@@ -457,12 +468,8 @@ impl Controller {
         } else if self.in_setup {
             self.setup_step += 1;
             self.show_setup_step();
-        } else if self.in_update {
-            self.show_popup(
-                "A new update is available! Download it now?",
-                &["Yes", "No"],
-                PopupKind::ConfirmUpdate,
-            );
+        } else if self.in_disclaimer {
+            self.finish_disclaimer();
         } else if self.actions.is_empty() {
             self.phase = Phase::Idle;
             self.refresh_display();
@@ -535,6 +542,11 @@ impl Controller {
             options: options.iter().map(|s| s.to_string()).collect(),
             kind,
         });
+    }
+
+    /// Shows `message` in a popup (for things the shell finds out, like a failed update).
+    pub fn notify(&mut self, message: &str) {
+        self.show_message(message);
     }
 
     fn show_message(&mut self, message: &str) {

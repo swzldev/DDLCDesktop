@@ -1,5 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=res/app-icon.ico");
+    // Read by `VERSION` in main.rs.
+    println!("cargo:rerun-if-env-changed=DDLC_BUILD_VERSION");
 
     // Embed the application icon (and version info) into the Windows executable.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

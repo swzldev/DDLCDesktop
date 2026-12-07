@@ -15,7 +15,6 @@ pub enum Menu {
     Main,
     Settings(SettingsPage),
     Setup,
-    Update,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +26,7 @@ pub enum SettingsPage {
     Character,
     CharacterSwitch,
     User,
+    Updates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,10 @@ pub enum ButtonAction {
     ToggleRichPresence,
     ToggleRichPresenceCharacter,
     ToggleWindowControl,
+    ToggleCheckUpdatesOnStart,
+    TogglePrereleases,
+    CheckForUpdatesNow,
+    OpenReleaseNotes,
     SwitchCharacter(Character),
     Edit(InputField),
     // setup
@@ -125,6 +129,7 @@ impl Controller {
                 button("API", A::Open(P::Api)),
                 button("Character", A::Open(P::Character)),
                 button("User", A::Open(P::User)),
+                button("Updates", A::Open(P::Updates)),
                 button("Back", A::BackToMain),
             ],
             Menu::Settings(P::Application) => vec![
@@ -194,8 +199,30 @@ impl Controller {
                 button("Language", A::Edit(InputField::Language)),
                 back(P::Root),
             ],
+            Menu::Settings(P::Updates) => {
+                let checking = self.update_check.is_some();
+                let mut check_now = button(
+                    if checking { "Checking..." } else { "Check now" },
+                    A::CheckForUpdatesNow,
+                );
+                check_now.enabled = !checking && self.services.updater.is_installed();
+                vec![
+                    toggle(
+                        "Check on start: ",
+                        cfg.check_updates_on_start,
+                        A::ToggleCheckUpdatesOnStart,
+                    ),
+                    toggle(
+                        "Pre-releases: ",
+                        cfg.include_prereleases,
+                        A::TogglePrereleases,
+                    ),
+                    check_now,
+                    button("Release notes", A::OpenReleaseNotes),
+                    back(P::Root),
+                ]
+            }
             Menu::Setup => vec![button("Quit", A::Quit)],
-            Menu::Update => Vec::new(),
         }
     }
 
@@ -232,6 +259,15 @@ impl Controller {
                 "User name: {} | Language: {}\nPronouns: {}\nChoose an option...",
                 cfg.user_name, cfg.language, cfg.pronouns
             )),
+            SettingsPage::Updates => Some(if self.services.updater.is_installed() {
+                format!("Installed version: {}\nChoose an option...", crate::VERSION)
+            } else {
+                format!(
+                    "Installed version: {}\nThe updater (Updater.exe) is missing, so updates \
+                     can't be checked. Reinstall DDLC Desktop to get it back.",
+                    crate::VERSION
+                )
+            }),
             SettingsPage::Application | SettingsPage::Discord => None,
         };
         if let Some(text) = text {

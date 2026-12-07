@@ -1,4 +1,5 @@
 //! Streams a release asset to disk and checks it against GitHub's size and SHA-256.
+//! Assets from a local releases folder (`file:` URLs) are copied the same way.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
@@ -18,16 +19,27 @@ pub fn download(
     dest: &Path,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<()> {
-    let mut response = client
-        .get(&asset.url)
-        .header("Accept", "application/octet-stream")
-        .send()
-        .with_context(|| format!("Couldn't download {}", asset.name))?
-        .error_for_status()
-        .with_context(|| format!("Couldn't download {}", asset.name))?;
-    let total = response
-        .content_length()
-        .or((asset.size > 0).then_some(asset.size));
+    let (mut response, total): (Box<dyn Read>, Option<u64>) = match asset.url.strip_prefix("file:")
+    {
+        Some(path) => {
+            let file = File::open(path).with_context(|| format!("Couldn't open {path}"))?;
+            let size = file.metadata()?.len();
+            (Box::new(file), Some(size))
+        }
+        None => {
+            let response = client
+                .get(&asset.url)
+                .header("Accept", "application/octet-stream")
+                .send()
+                .with_context(|| format!("Couldn't download {}", asset.name))?
+                .error_for_status()
+                .with_context(|| format!("Couldn't download {}", asset.name))?;
+            let total = response
+                .content_length()
+                .or((asset.size > 0).then_some(asset.size));
+            (Box::new(response), total)
+        }
+    };
 
     let partial = dest.with_extension("part");
     let mut file = BufWriter::new(
