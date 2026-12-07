@@ -3,16 +3,15 @@
   <h1>DDLC Desktop</h1>
   <p>Ever wondered what it would be like to have your own DDLC character on your desktop? Well now you can!</p>
   <p>
-    <img src="https://img.shields.io/badge/status-stable-green" alt="Status: Stable" />
-    <img src="https://img.shields.io/github/v/release/swzldev/DDLCDesktop" alt="Latest release" />
+    <a href="https://discord.gg/vyKrgetbzz"><img src="https://img.shields.io/discord/1576612714686447737?label=discord&logo=discord&logoColor=white&color=5865F2" alt="Discord"></a>
+    <a href="https://github.com/swzldev/DDLCDesktop/actions/workflows/release.yml"><img src="https://github.com/swzldev/DDLCDesktop/actions/workflows/release.yml/badge.svg" alt="Build status"></a>
+    <a href="https://github.com/swzldev/DDLCDesktop/releases/latest"><img src="https://img.shields.io/github/v/release/swzldev/DDLCDesktop" alt="Latest release"></a>
+    <a href="https://github.com/swzldev/DDLCDesktop/releases"><img src="https://img.shields.io/github/downloads/swzldev/DDLCDesktop/total" alt="Downloads"></a>
+    <a href="LICENSE.txt"><img src="https://img.shields.io/github/license/swzldev/DDLCDesktop" alt="License"></a>
   </p>
 
   <p>
-<<<<<<< HEAD
-    <a href="https://discord.gg/CyerbjvyMb">Discord</a> |
-=======
     <a href="https://discord.gg/vyKrgetbzz">Discord</a> |
->>>>>>> develop
     <a href="#features">Features</a> |
     <a href="#installation">Installation</a> |
     <a href="#controls">Controls</a> |
