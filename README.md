@@ -8,11 +8,7 @@
   </p>
 
   <p>
-<<<<<<< HEAD
-    <a href="https://discord.gg/CyerbjvyMb">Discord</a> |
-=======
     <a href="https://discord.gg/vyKrgetbzz">Discord</a> |
->>>>>>> develop
     <a href="#features">Features</a> |
     <a href="#installation">Installation</a> |
     <a href="#controls">Controls</a> |
