@@ -11,7 +11,7 @@
   </p>
 
   <p>
-    <a href="https://discord.gg/vyKrgetbzz">Discord</a> |
+    <a href="https://discord.gg/ffYpaKHXyq">Discord</a> |
     <a href="#features">Features</a> |
     <a href="#installation">Installation</a> |
     <a href="#controls">Controls</a> |
@@ -105,7 +105,7 @@ If you want to use a local LLM server or other OpenAI-compatible API, set `"api"
 > Make sure you type everything into the config in lowercase exactly how it's written above - it's case sensitive!
 
 > [!TIP]
-> Stuck? Join the [discord](https://discord.gg/vyKrgetbzz) (In there you can also find a YouTube tutorial that goes through everything in detail).
+> Stuck? Join the [discord](https://discord.gg/ffYpaKHXyq) (In there you can also find a YouTube tutorial that goes through everything in detail).
 
 ## Controls
 The controls are made up of a number of events that the character listens for:
