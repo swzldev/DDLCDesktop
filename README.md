@@ -12,6 +12,7 @@
     <a href="#features">Features</a> |
     <a href="#installation">Installation</a> |
     <a href="#controls">Controls</a> |
+    <a href="#faq">FAQ</a> |
     <a href="#issues">Issues</a> |
     <a href="#changelog">Changelog</a> |
     <a href="#contributing">Contributing</a> |
@@ -27,7 +28,7 @@
 ## Features
 - An interactive DDLC character that sits on your desktop and talks to you.
 - Real AI interactions using the `v1/responses` (OpenAI) API request format.
-- Talk to them like in the game with a set of options or a custom message.
+- Respond to them with real messages or by choosing from a set of 1-4 options similar to the game.
 
 ## Installation
 As of v2.0.0, installation is super simple and only takes a few steps.
@@ -112,30 +113,74 @@ The controls are made up of a number of events that the character listens for:
 - **Closing the app:** Press the **Close** button at the bottom of the dialogue box. The character will be notified when you close their window and the next time you open them they won't have forgotten.
 
 ### User interactions
-- **Responding to them:** After a conversation finishes, they may give up to 4 options you can reply with by pressing the corresponding key: 1, 2, 3 or 4. You can also press the **Custom** button to type your own reply. Whilst in custom mode, you can press the **Actions** button to toggle back to the available actions.
+- **Responding to them:** After a conversation finishes, they may give up to 4 options you can reply with by pressing it's corresponding button. You can also press the **Input Mode** button to switch to custom mode and write your own reply. Whilst in custom mode, you can press the **Input Mode** button to toggle back to choice mode.
 
 ### Resetting conversations
-By default, the app caches previous conversations and interactions to provide context and a more immersive experience. If you want to reset the conversation history, click the **Reset** button in the textbox. Note that clicking it while in the "thinking" state (displaying the 3 dots) won't work — you need to click it mid conversation to reset correctly.
+By default, the app caches previous conversations and interactions to provide context and a more immersive experience. If you want to reset the conversation history, click the **Reset** button in the textbox.
 
 > [!TIP]
-> You can also manually delete the file `character_state.json` generated after the app closes.
+> You can also manually delete the file `character_state.json` generated after the app closes. NOTE: As of v3.0.0, this no longer works, and is also not recommended, since the reset button rarely breaks now.
 
 > [!TIP]
 > You can disable conversation history by setting the `"message_history_size"` field in `config.json` to 0 (not recommended). Increasing this value will also improve context, but may increase costs per interaction for long conversations.
+
+## FAQ
+
+### Does this program cost money?
+It depends on the API your using:
+- **OpenAI** is always paid and requires OpenAI usage credits, which you can get [here](https://platform.openai.com/).
+- **OpenRouter** offers both free, and paid models, however the free models always tend to be a little janky and have weird limits on how much they can be used. A list of openrouter models can be found [here](https://openrouter.ai/models), filtering by free is a good way to check for free models (they rotate a lot). **OpenRouter** also give you a 1$ allowance, so you can try paid models even if you haven't bought any credits, but it also can be weird sometimes. I recommend buying credits for the best experience.
+- If you're using your own local model, it's generally free, since you're providing the backend yourself.
+
+### Monika keeps giving me API errors like 'User not found'
+This is a common error, and it usually means your OpenRouter API key is bad. Try a new one, change the model, or even create a new account. Unfortunately, this error is super generic and I haven't really found a single unified fix for it, the best you can do is mess around.
+
 ## Issues
 If you encounter any issues, please do one of the following:
 
 - Read through the known issues below.
 - Join the Discord and report it in the `#bug-report` channel (preferred — I'm most active there and can often help with troubleshooting).
-- Open an issue on the [GitHub issues page](https://github.com/swzldev/DDLCDesktop/issues). Please include as much information as possible: your `config.json` settings, API used, model used, and any error messages. As a minimum, upload `log.txt`, a screenshot of the error (if applicable), and the `mini_dump.mdmp` dump file (if one was created), plus what you were doing before the crash occurred.
+- Open an issue on the [GitHub issues page](https://github.com/swzldev/DDLCDesktop/issues).
+
+When reporting a bug, please include as much information as possible: your `config.json` settings, API used, model used, and any error messages. As a minimum, upload `log.txt` and a screenshot of the error (if applicable). After v3.0.0, these files are located at `%APPDATA%/DDLCDesktop/`, otherwise they should be next to the .exe file. If you can't find it, I'll happily help you out in the Discord.
 
 ### Known issues
 - Some models may produce invalid outputs causing crashes. If this happens, try resetting or switching to a different model. This should prompt an in-app error where the character will tell you something has gone wrong, but you can also try resetting and see if that solves your issue.
 - Stuck in a cycle of the character telling you the API response failed:
   - If it happens very quickly (the character only thinks for a second or two), your API key is likely invalid or out of credits.
   - If it happens after a longer period (10+ seconds), the model may be producing invalid outputs causing crashes. Try switching to a different model or resetting using the **Reset** button.
+- 'User not found' is a very common issue and is usually caused by a bad API key or no available credits. Try reentering your API key or switching to a paid model.
 
 ## Changelog
+
+### [3.0.0]
+#### New
+- The main app and updater have been completely rebuilt from the ground up in Rust, fixing a ton of memory safety issues and minor bugs that arise from my lack of C++ knowledge when building the original version of this app.
+- Choices are now displayed as DDLC-style buttons rather than the previous text with number keys (though number keys still work).
+- Updates now happen in the background, with a dedicated 'Updates' settings tab where you can configure various update options like enabling pre-releases and disabling updates alltogether.
+- Improved the updater with a progress bar, update corruption recovery, and SHA-256 checks on downloads for extra safety.
+- Added support for using the Windows Credential Manager to avoid storing API keys as plain text in the config.
+- Added a disclaimer in the installer and when starting up the app to comply with the Salvato's IP Guidelines.
+- Added a discord button in the app, as well as a popup that opens the discord link in browser rather than forcing users to type the link manually (also updated to the new discord link).
+- Improved CPU-usage when idle.
+- Improved the appearance of text outlines (they're now coloured more accurately and prioritize using paths that make it a LOT sharper and closer to the game).
+- Text input has been massively overhauled to handle shortcuts (Ctrl+C, Ctrl+V, Ctrl+X, etc), highlighting, word deletion, cursor movement, and more.
+- Moved app persistance data into `%APPDATA%/DDLCDesktop` allowing for administrator-folder installations as well as deletion and reinstallation without losing configuration.
+- The installer now only asks for elevation when necessary (e.g. when installing into an admin folder).
+- Removed the `install DDLC fonts` option from the installer as the app now loads fonts directly instead of depending on it being installed system-wide (a benefit of using a more modern rendering API).
+#### Fixed
+- Reset now works when a reply is pending and cancels it.
+- Unicode input & output now works, which means this app now supports even more languages such as Japanese, Chinese, etc and emojis without breaking.
+- Token limit of 0 means unlimited, and conversation_history of 0 disables history.
+- Update check runs in the background rather than blocking the main app.
+- Run on boot is fixed.
+- Missing sprites fallback to closest matches to avoid crashes.
+- Updater now waits for the correct process to exit which the old one didn't.
+- Updater rolls back if updates fail or get corrupted.
+- `Updater check` returns that there are errors (err code 2) instead of reporting "no update available" (err code 1).
+- Updater compares versions properly (before `2.1.0-beta` would've been considered newer than `2.1.0`).
+- Fixed some installer stuff with permissions and shortcut creation even on failure.
+- A ton of other minor bugs.
 
 ### [2.1.0]
 #### Added

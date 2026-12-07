@@ -1,6 +1,5 @@
 ﻿using System.Security.AccessControl;
 using System.Security.Principal;
-using IWshRuntimeLibrary;
 
 namespace Installer
 {

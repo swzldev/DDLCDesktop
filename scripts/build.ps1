@@ -14,8 +14,8 @@
     The zip is also copied to Installer/Resources/Private/DDLCDesktop.zip, which the
     installer embeds.
 
-    Needs cargo and Visual Studio (MSBuild with the .NET desktop workload). The Installer
-    has a COM reference, which only Visual Studio's MSBuild can build, not `dotnet`.
+    Needs cargo (Rust, MSVC toolchain) and the .NET 10 SDK. The same script runs in
+    GitHub Actions (.github/workflows/release.yml).
 
 .EXAMPLE
     .\scripts\build.ps1
@@ -50,22 +50,6 @@ function Get-CargoVersion([string]$manifest) {
     return $match.Matches[0].Groups[1].Value
 }
 
-function Find-MSBuild {
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) {
-        $found = & $vswhere -latest -prerelease -products * -requires Microsoft.Component.MSBuild `
-            -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
-        if ($found) {
-            return $found
-        }
-    }
-    $onPath = Get-Command msbuild.exe -ErrorAction SilentlyContinue
-    if ($onPath) {
-        return $onPath.Source
-    }
-    throw "MSBuild not found. Install Visual Studio with the .NET desktop development workload."
-}
-
 # Builds a Rust crate in release mode. It runs inside the crate's folder so its
 # .cargo/config.toml (static C runtime) applies.
 function Build-Crate([string]$folder, [string]$exeName, [string]$destination) {
@@ -80,26 +64,23 @@ function Build-Crate([string]$folder, [string]$exeName, [string]$destination) {
 }
 
 # Publishes a .NET project as one self-contained win-x64 exe and returns its path.
-function Publish-DotNet([string]$msbuild, [string]$project, [string]$exeName) {
+function Publish-DotNet([string]$project, [string]$exeName) {
     $publishDir = Join-Path $buildRoot "publish\$([IO.Path]::GetFileNameWithoutExtension($project))"
     if (Test-Path $publishDir) {
         Remove-Item $publishDir -Recurse -Force
     }
 
-    Invoke-Native $msbuild @(
+    Invoke-Native "dotnet" @(
+        "publish",
         (Join-Path $repo $project),
-        "/t:Publish",
-        "/restore",
-        "/nologo",
-        "/v:minimal",
-        "/p:Configuration=Release",
-        "/p:Platform=AnyCPU",
-        "/p:RuntimeIdentifier=win-x64",
-        "/p:SelfContained=true",
-        "/p:PublishSingleFile=true",
-        "/p:IncludeNativeLibrariesForSelfExtract=true",
-        "/p:PublishReadyToRun=false",
-        "/p:PublishDir=$publishDir\"
+        "--nologo",
+        "--configuration", "Release",
+        "--runtime", "win-x64",
+        "--self-contained", "true",
+        "--output", $publishDir,
+        "-p:PublishSingleFile=true",
+        "-p:IncludeNativeLibrariesForSelfExtract=true",
+        "-p:PublishReadyToRun=false"
     )
 
     $exe = Join-Path $publishDir $exeName
@@ -128,8 +109,6 @@ $payload = Join-Path $repo "Installer\Resources\Private\DDLCDesktop.zip"
 $installerOut = Join-Path $installerDir "DDLCDesktop-OfflineInstaller-v$version-win-x64.exe"
 
 Write-Host "Building DDLC Desktop $version"
-$msbuild = Find-MSBuild
-Write-Host "MSBuild: $msbuild"
 
 if (Test-Path $stage) {
     Remove-Item $stage -Recurse -Force
@@ -143,7 +122,7 @@ Write-Step "2/6 Building Updater"
 Build-Crate "Updater" "Updater.exe" (Join-Path $stage "Updater.exe")
 
 Write-Step "3/6 Publishing Uninstaller"
-$uninstaller = Publish-DotNet $msbuild "Uninstaller\Uninstaller.csproj" "Uninstaller.exe"
+$uninstaller = Publish-DotNet "Uninstaller\Uninstaller.csproj" "Uninstaller.exe"
 Copy-Item $uninstaller (Join-Path $stage "Uninstaller.exe") -Force
 
 Write-Step "4/6 Zipping $name.zip"
@@ -172,7 +151,7 @@ New-Item -ItemType Directory -Force (Split-Path -Parent $payload) | Out-Null
 Copy-Item $zip $payload -Force
 
 Write-Step "6/6 Publishing Installer"
-$installer = Publish-DotNet $msbuild "Installer\Installer.csproj" "Installer.exe"
+$installer = Publish-DotNet "Installer\Installer.csproj" "Installer.exe"
 Copy-Item $installer $installerOut -Force
 
 Remove-Item (Join-Path $buildRoot "publish") -Recurse -Force -ErrorAction SilentlyContinue

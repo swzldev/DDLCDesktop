@@ -49,7 +49,7 @@ impl UpdateCheck {
 }
 
 /// Where release notes for every version are.
-pub const RELEASES_URL: &str = "https://github.com/swzldev2/DDLCDesktop/releases";
+pub const RELEASES_URL: &str = "https://github.com/swzldev/DDLCDesktop/releases";
 
 /// Passed by the updater after `recover`: the previous version was put back.
 const RESTORED_FLAG: &str = "--update-restored";
