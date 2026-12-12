@@ -1,6 +1,7 @@
 //! Integrations with the outside world. Each is independent of the UI and of each other.
 
 pub mod autostart;
+pub mod music;
 pub mod presence;
 pub mod sound;
 pub mod updater;

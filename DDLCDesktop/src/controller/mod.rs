@@ -20,6 +20,7 @@ mod api_check;
 pub mod choice;
 pub mod input;
 pub mod menu;
+mod music;
 pub mod scene;
 mod setup;
 
@@ -31,6 +32,7 @@ use crate::ai::{AiClient, AiError, Endpoint, Interaction, PendingReply, Reply, R
 use crate::character::Character;
 use crate::config::{Config, ConfigStore, InputMode};
 use crate::history::{ChatEntry, HistoryRepository};
+use crate::services::music::MusicPlayer;
 use crate::services::updater::{UpdateCheck, Updater};
 use crate::services::{
     self,
@@ -92,6 +94,7 @@ pub struct Services {
     pub ai: AiClient,
     pub presence: PresenceService,
     pub updater: Updater,
+    pub music: MusicPlayer,
     pub waker: Waker,
 }
 
@@ -186,6 +189,7 @@ impl Controller {
             commands: Vec::new(),
         };
         controller.set_character(controller.config.character, false);
+        controller.start_music();
         controller
     }
 
@@ -299,6 +303,7 @@ impl Controller {
         }
         self.poll_update_check();
         self.poll_api_check();
+        self.tick_music();
 
         if self.popup.is_some() {
             return;

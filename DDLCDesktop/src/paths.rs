@@ -92,6 +92,11 @@ impl AppPaths {
         self.assets().join("gui")
     }
 
+    /// DDLC's soundtrack.
+    pub fn music(&self) -> PathBuf {
+        self.assets().join("bgm")
+    }
+
     /// DDLC's menu sound effects.
     pub fn ui_sounds(&self) -> PathBuf {
         self.gui().join("sfx")

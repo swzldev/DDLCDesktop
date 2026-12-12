@@ -21,8 +21,9 @@ use crate::keys::{self, KeyAction, KeyPress};
 use crate::paths::AppPaths;
 use crate::platform::{self, Geometry, Presenter};
 use crate::render::{Frame, PixelRect, Renderer};
+use crate::services::music::MusicPlayer;
 use crate::services::presence::PresenceService;
-use crate::services::sound::{Sfx, SoundPlayer};
+use crate::services::sound::{self, Sfx, SoundPlayer};
 use crate::services::updater::Updater;
 use crate::ui::{self, FrameContext, Hit, HitMap, SpriteResolver};
 use crate::util::Waker;
@@ -48,6 +49,8 @@ const FALLBACK_DISPLAY: (i32, i32) = (1920, 1080);
 /// How many times in a row to put the window back to its size after something else
 /// changed it.
 const MAX_RESIZE_FIXES: u8 = 3;
+/// How often to check for the end of a music track while nothing else is happening.
+const MUSIC_POLL: Duration = Duration::from_millis(500);
 
 /// Runs the app. `notice` is shown in a popup once the window is up.
 pub fn run(paths: AppPaths, notice: Option<&'static str>) -> Result<()> {
@@ -102,6 +105,8 @@ struct Running {
     window: Arc<Window>,
     presenter: Box<dyn Presenter>,
     renderer: Renderer,
+    /// Keeps the audio device open (sounds and music stop when it is dropped).
+    _audio: Option<rodio::MixerDeviceSink>,
     sounds: SoundPlayer,
     /// The clickable thing under the pointer, to play the hover sound once per entry.
     hovered: Option<Hit>,
@@ -244,7 +249,10 @@ impl ApplicationHandler<AppEvent> for App {
         let Some(app) = &mut self.running else { return };
         app.update(event_loop);
         app.idle = !app.controller.is_animating();
-        if app.idle {
+        if app.idle && app.controller.is_music_playing() {
+            // Wake now and then to start the next track when this one ends.
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + MUSIC_POLL));
+        } else if app.idle {
             event_loop.set_control_flow(ControlFlow::Wait);
         } else {
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FRAME_INTERVAL));
@@ -282,12 +290,15 @@ impl Running {
         };
 
         std::fs::create_dir_all(paths.data_dir())?;
+        let audio = sound::open_output();
+        let mixer = audio.as_ref().map(|a| a.mixer().clone());
         let services = Services {
             config_store: ConfigStore::new(paths.config_file()),
             history: Box::new(JsonHistoryRepository::open(paths.history_file())),
             ai: AiClient::new(waker.clone())?,
             presence: PresenceService::new(),
             updater: Updater::new(paths.updater_exe(), paths.root().to_path_buf()),
+            music: MusicPlayer::new(mixer.clone(), &paths.music()),
             waker,
         };
         let controller = Controller::new(services, display);
@@ -308,7 +319,8 @@ impl Running {
             window,
             presenter,
             renderer: Renderer::new(&paths.fonts()),
-            sounds: SoundPlayer::new(&paths.ui_sounds()),
+            sounds: SoundPlayer::new(mixer, &paths.ui_sounds()),
+            _audio: audio,
             hovered: None,
             sprites,
             controller,

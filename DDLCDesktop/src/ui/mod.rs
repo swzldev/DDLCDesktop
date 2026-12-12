@@ -156,13 +156,11 @@ pub fn build_frame(controller: &Controller, ctx: FrameContext<'_>) -> (Frame, Hi
     } else {
         1.0
     };
-    let body = |path| {
-        SpriteItem::new(path, Placement::FitWidth { x: 0.0, y: 0.0 }).with_brightness(brightness)
-    };
     let base = vec![
-        body(character.body_left),
-        body(character.body_right),
-        SpriteItem::new(character.head, Placement::FitWidth { x: 0.0, y: HEAD_Y })
+        // One image, like the game's sprites: both body halves and the head, stacked at
+        // full size, then scaled.
+        SpriteItem::new(character.body_left, Placement::FitWidth { x: 0.0, y: 0.0 })
+            .with_layers(vec![character.body_right, character.head])
             .with_brightness(brightness),
         SpriteItem::new(
             ctx.sprites.textbox(),

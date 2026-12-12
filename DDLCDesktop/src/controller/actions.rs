@@ -6,7 +6,7 @@ use crate::character::Character;
 use crate::config::{InputMode, MAX_AUTO_SPEED, MAX_SOUND_VOLUME, MIN_AUTO_SPEED};
 
 /// How much one press of "Volume -" or "Volume +" changes the UI sound volume.
-const SOUND_VOLUME_STEP: u32 = 10;
+const SOUND_VOLUME_STEP: u32 = super::music::VOLUME_STEP;
 use crate::services::autostart;
 use crate::text_edit::EditCommand;
 
@@ -56,8 +56,15 @@ impl Controller {
                 };
                 self.save_config();
                 // The page shows the volume.
-                self.open_settings(super::SettingsPage::Sounds);
+                self.open_settings(super::SettingsPage::Audio);
             }
+            A::ToggleMusic => self.toggle_music(),
+            A::MusicVolumeDown => self.change_music_volume(false),
+            A::MusicVolumeUp => self.change_music_volume(true),
+            A::ToggleShuffle => self.toggle_shuffle(),
+            A::MusicPlayPause => self.music_play_pause(),
+            A::MusicNext => self.music_next(),
+            A::MusicPrevious => self.music_previous(),
             A::ToggleRichPresence => {
                 self.config.rpc_enable = !self.config.rpc_enable;
                 self.update_presence(self.config.rpc_enable);

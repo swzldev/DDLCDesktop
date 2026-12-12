@@ -71,7 +71,7 @@ impl InputMode {
 
 pub const MIN_AUTO_SPEED: i32 = 1;
 pub const MAX_AUTO_SPEED: i32 = 5;
-/// Highest UI sound volume (percent).
+/// Highest UI sound and music volume (percent).
 pub const MAX_SOUND_VOLUME: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +86,12 @@ pub struct Config {
     pub ui_sounds: bool,
     /// UI sound volume, 0–100.
     pub sound_volume: u32,
+    /// Background music (DDLC's soundtrack).
+    pub music_enabled: bool,
+    /// Music volume, 0–100.
+    pub music_volume: u32,
+    /// Play the soundtrack in a random order.
+    pub music_shuffle: bool,
 
     // discord
     pub rpc_enable: bool,
@@ -133,6 +139,9 @@ impl Default for Config {
             auto_mode_speed: 3,
             ui_sounds: true,
             sound_volume: 50,
+            music_enabled: true,
+            music_volume: 40,
+            music_shuffle: false,
             rpc_enable: true,
             rpc_display_current_character: true,
             api: ApiProvider::OpenRouter,
@@ -178,6 +187,10 @@ impl Config {
             ui_sounds: bool_or("ui_sounds", d.ui_sounds),
             sound_volume: int_or("sound_volume", d.sound_volume.into())
                 .clamp(0, MAX_SOUND_VOLUME.into()) as u32,
+            music_enabled: bool_or("music_enabled", d.music_enabled),
+            music_volume: int_or("music_volume", d.music_volume.into())
+                .clamp(0, MAX_SOUND_VOLUME.into()) as u32,
+            music_shuffle: bool_or("music_shuffle", d.music_shuffle),
             rpc_enable: bool_or("rpc_enable", d.rpc_enable),
             rpc_display_current_character: bool_or(
                 "rpc_display_current_character",
@@ -225,6 +238,9 @@ impl Config {
         put("auto_mode_speed", json!(self.auto_mode_speed));
         put("ui_sounds", json!(self.ui_sounds));
         put("sound_volume", json!(self.sound_volume));
+        put("music_enabled", json!(self.music_enabled));
+        put("music_volume", json!(self.music_volume));
+        put("music_shuffle", json!(self.music_shuffle));
         put("rpc_enable", json!(self.rpc_enable));
         put(
             "rpc_display_current_character",
@@ -477,6 +493,8 @@ mod tests {
         let cfg = Config::from_json(&json!({ "ui_sounds": false, "sound_volume": 250 }));
         assert!(!cfg.ui_sounds);
         assert_eq!(cfg.sound_volume, MAX_SOUND_VOLUME);
+        assert!(cfg.music_enabled);
+        assert_eq!(cfg.music_volume, 40);
         assert_eq!(Config::from_json(&cfg.to_json()), cfg);
     }
 }
