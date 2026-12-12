@@ -158,16 +158,15 @@ When reporting a bug, please include as much information as possible: your `conf
 
 ### [3.1.0]
 #### New
-- Background music: DDLC's soundtrack plays in the background, with a Music page in the main menu (play/pause, previous, next, shuffle, on/off and volume). It carries on from the last song played.
-- UI sound effects when hovering over and clicking buttons, with an Audio settings page for sound effects and music volume.
-- API keys and models are checked when they're entered, in settings and during setup, with a clear message when one doesn't work.
-- A "Skip setup" button, a Music on/off button during setup, and an "OpenRouter model list" button when choosing a model.
-- Replies use structured output (a JSON schema) on APIs and models that support it, so far fewer replies fail to parse.
-- Shorter replies (5-10 lines) and an improved prompt, including a proper Obsessive preset for Sayori (it was a copy of her Romantic one).
+- Add background music and UI sound effects, control in Settings > Audio and the Music page.
+- API keys and models are checked when they're entered, in settings and during setup, which should help to prevent people typing invalid keys.
+- Added a "Skip setup" button during setup, and an "OpenRouter model list" button when choosing a model.
+- Replies use structured output (a JSON schema) on APIs and models that support it, which should improve response accuracy for some models.
+- Improved the system prompt with better multilingual support, and improvements for smaller models.
 #### Fixed
 - The window no longer stays the wrong size and cuts off the character and textbox when the character resizes.
-- Thin lines between the character's head and the two halves of her body are gone.
-- Slow local and thinking models no longer time out after 30 seconds.
+- Seams between character body parts are gone.
+- Slow local and thinking models no longer time out after 30 seconds (it's now 180).
 - Non-English languages no longer confuse models with a rule against accented characters.
 - A warning popup when Custom API mode is chosen with no endpoint set.
 - GitHub rate limits on the automatic update check are ignored instead of showing an error.
