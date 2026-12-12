@@ -8,7 +8,7 @@
 use super::Controller;
 use super::input::InputField;
 use crate::character::Character;
-use crate::config::InputMode;
+use crate::config::{InputMode, MAX_SOUND_VOLUME};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
@@ -21,6 +21,7 @@ pub enum Menu {
 pub enum SettingsPage {
     Root,
     Application,
+    Sounds,
     Discord,
     Api,
     Character,
@@ -43,6 +44,9 @@ pub enum ButtonAction {
     ToggleRunInBackground,
     ToggleRunOnBoot,
     CycleAutoSpeed,
+    ToggleUiSounds,
+    SoundVolumeDown,
+    SoundVolumeUp,
     ToggleRichPresence,
     ToggleRichPresenceCharacter,
     ToggleWindowControl,
@@ -51,9 +55,11 @@ pub enum ButtonAction {
     CheckForUpdatesNow,
     OpenReleaseNotes,
     OpenDiscord,
+    OpenModelList,
     SwitchCharacter(Character),
     Edit(InputField),
     // setup
+    SkipSetup,
     Quit,
     // text input
     InputSubmit,
@@ -91,13 +97,20 @@ impl Controller {
         use SettingsPage as P;
 
         if self.text_input.is_some() {
-            return vec![
+            let mut buttons = vec![
                 button("Submit", A::InputSubmit),
                 button("Clear", A::InputClear),
                 button("Copy", A::InputCopy),
                 button("Paste", A::InputPaste),
                 button("Cancel", A::InputCancel),
             ];
+            if self.in_setup {
+                buttons.push(button("Skip setup", A::SkipSetup));
+            }
+            if self.text_input.as_ref().map(|input| input.field) == Some(InputField::Model) {
+                buttons.push(button("OpenRouter model list", A::OpenModelList));
+            }
+            return buttons;
         }
 
         let cfg = &self.config;
@@ -126,6 +139,7 @@ impl Controller {
             }
             Menu::Settings(P::Root) => vec![
                 button("Application", A::Open(P::Application)),
+                button("Sounds", A::Open(P::Sounds)),
                 button("Discord RPC", A::Open(P::Discord)),
                 button("API", A::Open(P::Api)),
                 button("Character", A::Open(P::Character)),
@@ -150,6 +164,18 @@ impl Controller {
                 ),
                 back(P::Root),
             ],
+            Menu::Settings(P::Sounds) => {
+                let mut down = button("Volume -", A::SoundVolumeDown);
+                down.enabled = cfg.ui_sounds && cfg.sound_volume > 0;
+                let mut up = button("Volume +", A::SoundVolumeUp);
+                up.enabled = cfg.ui_sounds && cfg.sound_volume < MAX_SOUND_VOLUME;
+                vec![
+                    toggle("UI sounds: ", cfg.ui_sounds, A::ToggleUiSounds),
+                    down,
+                    up,
+                    back(P::Root),
+                ]
+            }
             Menu::Settings(P::Discord) => {
                 let mut show_character = toggle(
                     "Display character: ",
@@ -176,6 +202,12 @@ impl Controller {
                 ];
                 if cfg.api == crate::config::ApiProvider::Custom {
                     buttons.push(button("Endpoint", A::Edit(InputField::Endpoint)));
+                }
+                // Nothing to change while a new key or model is being checked.
+                if self.is_checking_api() {
+                    for b in &mut buttons {
+                        b.enabled = false;
+                    }
                 }
                 buttons.push(back(P::Root));
                 buttons
@@ -224,6 +256,12 @@ impl Controller {
                     back(P::Root),
                 ]
             }
+            // The disclaimer on its own (for older installs) can't be skipped.
+            Menu::Setup if self.in_setup => {
+                let mut skip = button("Skip setup", A::SkipSetup);
+                skip.enabled = !self.is_checking_api();
+                vec![skip, button("Quit", A::Quit)]
+            }
             Menu::Setup => vec![button("Quit", A::Quit)],
         }
     }
@@ -236,6 +274,10 @@ impl Controller {
         let cfg = &self.config;
         let text = match page {
             SettingsPage::Root => Some("Choose an option...".to_string()),
+            SettingsPage::Sounds => Some(format!(
+                "UI sound volume: {}%\nChoose an option...",
+                cfg.sound_volume
+            )),
             SettingsPage::Api => {
                 let mut text = format!("API: {} | Model: {}\n", cfg.api.display_name(), cfg.model);
                 if cfg.api == crate::config::ApiProvider::Custom {

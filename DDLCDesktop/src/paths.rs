@@ -92,6 +92,11 @@ impl AppPaths {
         self.assets().join("gui")
     }
 
+    /// DDLC's menu sound effects.
+    pub fn ui_sounds(&self) -> PathBuf {
+        self.gui().join("sfx")
+    }
+
     /// Fonts extracted from the game's `fonts.rpa` by the installer.
     pub fn fonts(&self) -> PathBuf {
         self.gui().join("font")

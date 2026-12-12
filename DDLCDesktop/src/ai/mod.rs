@@ -3,6 +3,7 @@
 //! * [`request`]  – turns history + the latest interaction into a `v1/responses` payload.
 //! * [`response`] – turns the raw model output into a [`Reply`] (pure, unit-tested).
 //! * [`client`]   – runs requests on a background async runtime with real cancellation.
+//! * [`validate`] – checks an API key or model before it is saved.
 //!
 //! The conversation history itself is owned by the UI thread; the background task only
 //! ever sees an immutable, fully-built request, so there is no shared mutable state.
@@ -10,10 +11,12 @@
 pub mod client;
 pub mod request;
 pub mod response;
+pub mod validate;
 
 pub use client::{AiClient, PendingReply};
 pub use request::{Endpoint, RequestContext};
 pub use response::Reply;
+pub use validate::{CheckOutcome, PendingCheck};
 
 use crate::character::Character;
 

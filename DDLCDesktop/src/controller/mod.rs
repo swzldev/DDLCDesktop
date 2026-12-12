@@ -12,9 +12,11 @@
 //! * `input.rs` – text entry and settings prompts
 //! * `choice.rs` – in-game style choice menus
 //! * `setup.rs` – first-run setup and update flow
+//! * `api_check.rs` – checking an API key or model before it is saved
 //! * `scene.rs` – presentation state (typewriter, sprites, window geometry)
 
 mod actions;
+mod api_check;
 pub mod choice;
 pub mod input;
 pub mod menu;
@@ -37,6 +39,7 @@ use crate::services::{
 use crate::story::{self, Line};
 use crate::text_edit::TextBuffer;
 use crate::util::Waker;
+use api_check::{ApiCheck, FailedCheck};
 use choice::{ChoiceMenu, ChoicePurpose};
 use input::TextInput;
 
@@ -69,6 +72,10 @@ pub enum PopupKind {
     ConfirmPreset(String),
     /// Offered after a scripted line: open the Discord server, then carry on.
     JoinDiscord,
+    /// "Skip setup" was pressed: confirm it.
+    SkipSetup,
+    /// An API key or model didn't pass its check.
+    CheckFailed(FailedCheck),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +99,8 @@ pub struct Controller {
     config: Config,
     services: Services,
     pending_reply: Option<PendingReply>,
+    /// An API key or model being checked before it is saved.
+    api_check: Option<ApiCheck>,
     update_check: Option<UpdateCheck>,
     /// The running check was asked for in settings, so "up to date" is worth saying.
     update_check_manual: bool,
@@ -149,6 +158,7 @@ impl Controller {
             config,
             services,
             pending_reply: None,
+            api_check: None,
             update_check: None,
             update_check_manual: false,
             update_checked: false,
@@ -223,7 +233,8 @@ impl Controller {
 
     /// The user clicked the character (not a button).
     pub fn click(&mut self) {
-        if self.popup.is_some() || matches!(self.menu, Menu::Settings(_)) {
+        if self.popup.is_some() || matches!(self.menu, Menu::Settings(_)) || self.is_checking_api()
+        {
             return;
         }
         match self.phase {
@@ -265,6 +276,12 @@ impl Controller {
                 }
                 self.advance();
             }
+            PopupKind::SkipSetup => {
+                if yes {
+                    self.skip_setup();
+                }
+            }
+            PopupKind::CheckFailed(failed) => self.answer_failed_check(failed, index),
             PopupKind::ConfirmPreset(preset) => {
                 if yes {
                     self.config.behaviour_preset = preset;
@@ -281,6 +298,7 @@ impl Controller {
             self.awake();
         }
         self.poll_update_check();
+        self.poll_api_check();
 
         if self.popup.is_some() {
             return;
@@ -567,6 +585,11 @@ impl Controller {
             options: options.iter().map(|s| s.to_string()).collect(),
             kind,
         });
+    }
+
+    /// The volume (0–100) to play UI sounds at, or `None` if they are off.
+    pub fn ui_sound_volume(&self) -> Option<u32> {
+        self.config.ui_sounds.then_some(self.config.sound_volume)
     }
 
     /// Shows `message` in a popup (for things the shell finds out, like a failed update).

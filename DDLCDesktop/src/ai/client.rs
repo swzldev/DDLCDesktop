@@ -26,7 +26,7 @@ const MAX_ATTEMPTS: usize = 3;
 
 pub struct AiClient {
     runtime: Runtime,
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
     waker: Waker,
 }
 
@@ -52,44 +52,57 @@ impl AiClient {
 
     /// Starts a request in the background.
     pub fn send(&self, endpoint: Endpoint, payload: Value, character: Character) -> PendingReply {
-        let (tx, rx) = mpsc::channel();
         let http = self.http.clone();
-        let waker = self.waker.clone();
+        self.spawn(
+            async move { run_request(&http, &endpoint, &payload, character).await },
+            || Err(AiError::Transport("The request was interrupted.".into())),
+        )
+    }
 
+    /// Runs `task` in the background; its result arrives through the returned handle.
+    /// `interrupted` stands in for a result if the task ends without one.
+    pub(super) fn spawn<T: Send + 'static>(
+        &self,
+        task: impl Future<Output = T> + Send + 'static,
+        interrupted: fn() -> T,
+    ) -> Pending<T> {
+        let (tx, rx) = mpsc::channel();
+        let waker = self.waker.clone();
         let task = self.runtime.spawn(async move {
-            let result = run_request(&http, &endpoint, &payload, character).await;
+            let result = task.await;
             // The receiver may already be gone if the request was cancelled.
             let _ = tx.send(result);
             waker();
         });
-
-        PendingReply {
+        Pending {
             rx,
             abort: task.abort_handle(),
+            interrupted,
         }
     }
 }
 
 /// Handle to an in-flight request. Dropping it cancels the request.
-pub struct PendingReply {
-    rx: mpsc::Receiver<Result<Reply, AiError>>,
+pub struct Pending<T> {
+    rx: mpsc::Receiver<T>,
     abort: AbortHandle,
+    interrupted: fn() -> T,
 }
 
-impl PendingReply {
+pub type PendingReply = Pending<Result<Reply, AiError>>;
+
+impl<T> Pending<T> {
     /// Non-blocking check for the result.
-    pub fn poll(&self) -> Option<Result<Reply, AiError>> {
+    pub fn poll(&self) -> Option<T> {
         match self.rx.try_recv() {
             Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err(AiError::Transport(
-                "The request was interrupted.".into(),
-            ))),
+            Err(mpsc::TryRecvError::Disconnected) => Some((self.interrupted)()),
         }
     }
 }
 
-impl Drop for PendingReply {
+impl<T> Drop for Pending<T> {
     fn drop(&mut self) {
         self.abort.abort();
     }
@@ -123,7 +136,7 @@ async fn run_request(
     Err(AiError::Unparseable)
 }
 
-async fn post(
+pub(super) async fn post(
     http: &reqwest::Client,
     endpoint: &Endpoint,
     payload: &Value,
@@ -143,7 +156,7 @@ async fn post(
     response.text().await.map_err(transport_error)
 }
 
-fn transport_error(e: reqwest::Error) -> AiError {
+pub(super) fn transport_error(e: reqwest::Error) -> AiError {
     log::error!("HTTP error: {e:?}");
     let message = if e.is_timeout() {
         "The request timed out.".to_string()

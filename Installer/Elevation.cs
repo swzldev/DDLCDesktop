@@ -84,5 +84,22 @@ namespace Installer
             psi.ArgumentList.Add(exe);
             Process.Start(psi);
         }
+
+        /// <summary>Opens <paramref name="url"/> in the default browser, never as administrator.</summary>
+        public static void OpenUrlUnelevated(string url)
+        {
+            if (!IsElevated)
+            {
+                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+                return;
+            }
+            ProcessStartInfo psi = new()
+            {
+                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                UseShellExecute = false,
+            };
+            psi.ArgumentList.Add(url);
+            Process.Start(psi);
+        }
     }
 }

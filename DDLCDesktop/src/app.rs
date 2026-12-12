@@ -22,6 +22,7 @@ use crate::paths::AppPaths;
 use crate::platform::{self, Geometry, Presenter};
 use crate::render::{Frame, PixelRect, Renderer};
 use crate::services::presence::PresenceService;
+use crate::services::sound::{Sfx, SoundPlayer};
 use crate::services::updater::Updater;
 use crate::ui::{self, FrameContext, Hit, HitMap, SpriteResolver};
 use crate::util::Waker;
@@ -44,6 +45,9 @@ const MAX_TICK: f32 = 0.05;
 /// Pixels the cursor must move with the button held before a click becomes a drag.
 const DRAG_THRESHOLD: f64 = 4.0;
 const FALLBACK_DISPLAY: (i32, i32) = (1920, 1080);
+/// How many times in a row to put the window back to its size after something else
+/// changed it.
+const MAX_RESIZE_FIXES: u8 = 3;
 
 /// Runs the app. `notice` is shown in a popup once the window is up.
 pub fn run(paths: AppPaths, notice: Option<&'static str>) -> Result<()> {
@@ -98,6 +102,9 @@ struct Running {
     window: Arc<Window>,
     presenter: Box<dyn Presenter>,
     renderer: Renderer,
+    sounds: SoundPlayer,
+    /// The clickable thing under the pointer, to play the hover sound once per entry.
+    hovered: Option<Hit>,
     sprites: SpriteResolver,
     controller: Controller,
     _tray: Option<tray_icon::TrayIcon>,
@@ -110,6 +117,8 @@ struct Running {
     hits: HitMap,
     last_frame: Option<Frame>,
     applied_geometry: Option<Geometry>,
+    /// Times in a row the window was put back to its size (see `window_resized`).
+    resize_fixes: u8,
     visible: bool,
     last_tick: Instant,
     /// Whether the loop has been sleeping until the next event (nothing animating). That
@@ -155,6 +164,7 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::CursorMoved { position, .. } => {
                 app.pointer.position = Some(position);
+                app.update_hover();
                 if let Some(start) = app.pointer.pressed_at {
                     let (dx, dy) = (position.x - start.x, position.y - start.y);
                     if dx.abs() >= DRAG_THRESHOLD || dy.abs() >= DRAG_THRESHOLD {
@@ -165,7 +175,10 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                 }
             }
-            WindowEvent::CursorLeft { .. } => app.pointer.position = None,
+            WindowEvent::CursorLeft { .. } => {
+                app.pointer.position = None;
+                app.hovered = None;
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -181,13 +194,14 @@ impl ApplicationHandler<AppEvent> for App {
             },
             WindowEvent::Moved(position) => {
                 app.controller.window_moved(position.x, position.y);
-                let stage = app.controller.stage();
-                app.applied_geometry = Some(Geometry {
-                    x: stage.x,
-                    y: stage.y,
-                    size: stage.size,
+                // Only the position is known to be applied: keep whatever size was.
+                app.applied_geometry = app.applied_geometry.map(|g| Geometry {
+                    x: position.x,
+                    y: position.y,
+                    ..g
                 });
             }
+            WindowEvent::Resized(size) => app.window_resized(size),
             WindowEvent::ModifiersChanged(modifiers) => app.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 let base = event.key_without_modifiers();
@@ -294,6 +308,8 @@ impl Running {
             window,
             presenter,
             renderer: Renderer::new(&paths.fonts()),
+            sounds: SoundPlayer::new(&paths.ui_sounds()),
+            hovered: None,
             sprites,
             controller,
             _tray: tray,
@@ -304,6 +320,7 @@ impl Running {
             hits: HitMap::default(),
             last_frame: None,
             applied_geometry: None,
+            resize_fixes: 0,
             visible: true,
             last_tick: Instant::now(),
             idle: false,
@@ -382,6 +399,30 @@ impl Running {
             .map(|p| ((p.x / size) as f32, (p.y / size) as f32))
     }
 
+    /// What can be clicked under the pointer (a disabled button can't).
+    fn clickable_under_pointer(&self) -> Option<Hit> {
+        let hit = self.cursor_normalized().and_then(|p| self.hits.hit(p))?;
+        match hit {
+            Hit::Button { enabled: false, .. } => None,
+            hit => Some(hit),
+        }
+    }
+
+    /// Plays the hover sound when the pointer moves onto something clickable.
+    fn update_hover(&mut self) {
+        let hovered = self.clickable_under_pointer();
+        if hovered.is_some() && hovered != self.hovered {
+            self.play(Sfx::Hover);
+        }
+        self.hovered = hovered;
+    }
+
+    fn play(&self, sfx: Sfx) {
+        if let Some(volume) = self.controller.ui_sound_volume() {
+            self.sounds.play(sfx, volume);
+        }
+    }
+
     fn click(&mut self) {
         let hit = self.cursor_normalized().and_then(|p| self.hits.hit(p));
         match hit {
@@ -394,6 +435,38 @@ impl Running {
             Some(Hit::PopupOption(index)) => self.controller.answer_popup(index),
             None => self.controller.click(),
         }
+        // After the action, so a volume change is heard at the new volume.
+        if matches!(
+            hit,
+            Some(Hit::Button { enabled: true, .. } | Hit::Choice(_) | Hit::PopupOption(_))
+        ) {
+            self.play(Sfx::Select);
+        }
+    }
+
+    /// Something other than us resized the window (Windows DPI handling when it changes
+    /// monitor or scale, for one). The frame is drawn for the stage's size, so a window of
+    /// any other size cuts the character off: present again at the stage's size.
+    fn window_resized(&mut self, size: PhysicalSize<u32>) {
+        let wanted = self.controller.stage().size;
+        // Zero while minimised; nothing to fix there.
+        if size.width == 0 || size.height == 0 || (size.width == wanted && size.height == wanted) {
+            self.resize_fixes = 0;
+            return;
+        }
+        // Give up if the system keeps refusing the size, instead of fighting it forever.
+        if self.resize_fixes >= MAX_RESIZE_FIXES {
+            return;
+        }
+        self.resize_fixes += 1;
+        log::info!(
+            "Window was resized to {}x{}, expected {wanted}x{wanted}; resizing it back",
+            size.width,
+            size.height
+        );
+        self.applied_geometry = None;
+        self.last_frame = None;
+        self.window.request_redraw();
     }
 
     /// Builds the frame and presents it if anything changed.

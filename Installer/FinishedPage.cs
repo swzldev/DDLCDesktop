@@ -12,6 +12,9 @@ namespace Installer
 {
     public partial class FinishedPage : UserControl, IWizardPage
     {
+        /// <summary>The DDLC Desktop Discord server (the app's DISCORD_INVITE in services/mod.rs).</summary>
+        private const string DiscordInvite = "https://discord.gg/ffYpaKHXyq";
+
         private InstallerContext ctx;
 
         public string Title => "Finished";
@@ -33,6 +36,20 @@ namespace Installer
         {
             this.ctx = ctx;
             InitializeComponent();
+            linkLabel1.Text = DiscordInvite.Replace("https://", "");
+            linkLabel1.LinkClicked += (_, _) => OpenDiscord();
+        }
+
+        private static void OpenDiscord()
+        {
+            try
+            {
+                Elevation.OpenUrlUnelevated(DiscordInvite);
+            }
+            catch (Exception)
+            {
+                MessageBox.Show($"Failed to open web browser. Please visit {DiscordInvite} manually.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void StartDDLCDesktop()

@@ -71,6 +71,8 @@ impl InputMode {
 
 pub const MIN_AUTO_SPEED: i32 = 1;
 pub const MAX_AUTO_SPEED: i32 = 5;
+/// Highest UI sound volume (percent).
+pub const MAX_SOUND_VOLUME: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -78,6 +80,12 @@ pub struct Config {
     pub run_on_boot: bool,
     pub run_in_background: bool,
     pub auto_mode_speed: i32,
+
+    // sounds
+    /// Menu sounds when hovering over and clicking buttons.
+    pub ui_sounds: bool,
+    /// UI sound volume, 0–100.
+    pub sound_volume: u32,
 
     // discord
     pub rpc_enable: bool,
@@ -123,6 +131,8 @@ impl Default for Config {
             run_on_boot: false,
             run_in_background: false,
             auto_mode_speed: 3,
+            ui_sounds: true,
+            sound_volume: 50,
             rpc_enable: true,
             rpc_display_current_character: true,
             api: ApiProvider::OpenRouter,
@@ -165,6 +175,9 @@ impl Config {
             run_in_background: bool_or("run_in_background", d.run_in_background),
             auto_mode_speed: (int_or("auto_mode_speed", d.auto_mode_speed.into()) as i32)
                 .clamp(MIN_AUTO_SPEED, MAX_AUTO_SPEED),
+            ui_sounds: bool_or("ui_sounds", d.ui_sounds),
+            sound_volume: int_or("sound_volume", d.sound_volume.into())
+                .clamp(0, MAX_SOUND_VOLUME.into()) as u32,
             rpc_enable: bool_or("rpc_enable", d.rpc_enable),
             rpc_display_current_character: bool_or(
                 "rpc_display_current_character",
@@ -210,6 +223,8 @@ impl Config {
         put("run_on_boot", json!(self.run_on_boot));
         put("run_in_background", json!(self.run_in_background));
         put("auto_mode_speed", json!(self.auto_mode_speed));
+        put("ui_sounds", json!(self.ui_sounds));
+        put("sound_volume", json!(self.sound_volume));
         put("rpc_enable", json!(self.rpc_enable));
         put(
             "rpc_display_current_character",
@@ -451,5 +466,17 @@ mod tests {
         assert_eq!(cfg.character, Character::Yuri);
         assert!(cfg.run_on_boot);
         assert_eq!(cfg.max_tokens, 2000);
+    }
+
+    #[test]
+    fn sound_settings() {
+        let cfg = Config::from_json(&json!({}));
+        assert!(cfg.ui_sounds);
+        assert_eq!(cfg.sound_volume, 50);
+
+        let cfg = Config::from_json(&json!({ "ui_sounds": false, "sound_volume": 250 }));
+        assert!(!cfg.ui_sounds);
+        assert_eq!(cfg.sound_volume, MAX_SOUND_VOLUME);
+        assert_eq!(Config::from_json(&cfg.to_json()), cfg);
     }
 }
