@@ -125,6 +125,40 @@ impl RequestContext {
     }
 }
 
+/// The `text.format` that asks the API for a reply matching the prompt's JSON form
+/// ("structured outputs"). Servers and models that can't do this get the same request
+/// without it (see [`crate::ai::client`]); the prompt describes the form either way.
+pub fn reply_format(character: Character) -> Value {
+    let profile = character.profile();
+    let interaction = json!({
+        "type": "object",
+        "properties": {
+            "saying": { "type": "string" },
+            "expression": { "type": "string", "enum": profile.expression_names() },
+            "pose": { "type": "string", "enum": profile.pose_names() },
+            "new_x": { "type": "integer", "description": "-1 to stay, or 0-100" },
+            "new_scale": { "type": "integer", "description": "-1 to keep the size, or 1-10" },
+        },
+        "required": ["saying", "expression", "pose", "new_x", "new_scale"],
+        "additionalProperties": false,
+    });
+    json!({
+        "type": "json_schema",
+        "name": "character_reply",
+        "strict": true,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "interactions": { "type": "array", "items": interaction },
+                "style": { "type": "string", "enum": ["normal", "casual"] },
+                "actions": { "type": "array", "items": { "type": "string" } },
+            },
+            "required": ["interactions", "style", "actions"],
+            "additionalProperties": false,
+        },
+    })
+}
+
 /// Re-creates the JSON the model originally produced, so past replies look like its own.
 fn response_json(entry: &ChatEntry) -> String {
     let ChatEntry::CharacterResponse {
@@ -188,6 +222,16 @@ mod tests {
         assert!(!system.contains("a1\n"));
         assert_eq!(input[7]["content"], "[t] a99");
         assert!(payload.get("max_output_tokens").is_none());
+    }
+
+    #[test]
+    fn reply_format_lists_the_characters_names() {
+        let format = reply_format(Character::Monika);
+        let item = &format["schema"]["properties"]["interactions"]["items"]["properties"];
+        let expressions = item["expression"]["enum"].as_array().unwrap();
+        assert!(expressions.contains(&json!("joyful")));
+        let poses = item["pose"]["enum"].as_array().unwrap();
+        assert!(poses.contains(&json!("one_hand_hip")));
     }
 
     #[test]

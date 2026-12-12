@@ -1,5 +1,6 @@
 //! Text entry: the chat box and the "edit a setting" prompts.
 
+use super::api_check::CheckTarget;
 use super::{Controller, Menu, Phase, SettingsPage};
 use crate::config::{ApiProvider, Config};
 use crate::services;
@@ -176,11 +177,17 @@ impl Controller {
 
     /// Opens a prompt for editing `field`.
     pub(super) fn begin_text_input(&mut self, field: InputField) {
+        let value = field.initial_value(&self.config);
+        self.begin_text_input_with(field, &value);
+    }
+
+    /// Opens a prompt for editing `field`, starting with `value`.
+    pub(super) fn begin_text_input_with(&mut self, field: InputField, value: &str) {
         if self.text_input.is_some() {
             self.finish_text_input(false);
         }
         let mut buffer = new_buffer();
-        buffer.set_text(&field.initial_value(&self.config));
+        buffer.set_text(value);
         self.text_input = Some(TextInput {
             field,
             buffer,
@@ -200,17 +207,15 @@ impl Controller {
     fn apply_text_input(&mut self, field: InputField, submitted: bool, value: String) {
         use InputField as F;
         match field {
+            F::SetupApiKey if submitted && !value.trim().is_empty() => {
+                // Checked before setup carries on; see api_check.rs.
+                self.start_api_check(CheckTarget::SetupKey, value.trim().to_string());
+            }
             F::SetupName | F::SetupPronouns | F::SetupApiKey => {
-                let value = if field == F::SetupApiKey {
-                    value.trim().to_string()
-                } else {
-                    value
-                };
-                if submitted && !value.is_empty() {
+                if submitted && !value.is_empty() && field != F::SetupApiKey {
                     match field {
                         F::SetupName => self.config.user_name = value,
-                        F::SetupPronouns => self.config.pronouns = value,
-                        _ => self.config.api_key = value,
+                        _ => self.config.pronouns = value,
                     }
                     self.setup_step += 1;
                 } else {
@@ -223,6 +228,10 @@ impl Controller {
                 self.show_setup_step();
             }
 
+            F::Model | F::ApiKey if submitted => {
+                self.open_settings(SettingsPage::Api);
+                self.submit_api_setting(field, value);
+            }
             F::ApiMode | F::Model | F::ApiKey | F::TokenLimit | F::Endpoint => {
                 if submitted {
                     self.apply_api_setting(field, value);
@@ -254,12 +263,17 @@ impl Controller {
     fn apply_api_setting(&mut self, field: InputField, value: String) {
         match field {
             InputField::ApiMode => match ApiProvider::parse(&value) {
-                Some(api) => self.config.api = api,
+                Some(api) => {
+                    self.config.api = api;
+                    if api == ApiProvider::Custom && self.config.custom_endpoint.trim().is_empty() {
+                        self.show_message(
+                            "Your custom endpoint is empty. It must be set for custom mode to work.",
+                        );
+                    }
+                }
                 None => self
                     .show_message("Invalid API mode. Supported: 'OpenAI', 'OpenRouter', 'Custom'."),
             },
-            InputField::Model => self.config.model = value,
-            InputField::ApiKey => self.config.api_key = value.trim().to_string(),
             InputField::Endpoint => self.config.custom_endpoint = value.trim().to_string(),
             InputField::TokenLimit => match value.trim().parse::<i64>() {
                 Err(_) => self

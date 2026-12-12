@@ -26,6 +26,8 @@ pub struct Updater {
 pub enum CheckResult {
     UpToDate,
     Available,
+    /// GitHub turned the check away for making too many (it allows 60 an hour).
+    RateLimited,
     /// The check couldn't be done; the reason, for showing to the user.
     Failed(String),
 }
@@ -153,6 +155,8 @@ impl Updater {
                 Ok(output) => match output.status.code() {
                     Some(0) => CheckResult::UpToDate,
                     Some(1) => CheckResult::Available,
+                    // The updater's exit code for GitHub's rate limit (Updater/src/github.rs).
+                    Some(3) => CheckResult::RateLimited,
                     _ => CheckResult::Failed(failure_reason(&output.stderr)),
                 },
                 Err(e) => CheckResult::Failed(format!("Couldn't run the updater: {e}")),

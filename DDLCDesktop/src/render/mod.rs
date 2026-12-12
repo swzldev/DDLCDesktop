@@ -108,6 +108,10 @@ impl Renderer {
             Placement::Frame { borders, scale, .. } => {
                 self.sprites.framed(&item.path, w, h, borders, scale * s)
             }
+            _ if !item.layers.is_empty() => self
+                .sprites
+                .composite(&item.path, &item.layers)
+                .and_then(|path| self.sprites.scaled(&path, w, h)),
             _ => self.sprites.scaled(&item.path, w, h),
         };
         let pixmap = pixmap.map(|p| darken(p, item.brightness));

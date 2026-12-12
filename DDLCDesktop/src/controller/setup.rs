@@ -60,6 +60,34 @@ impl Controller {
         }
     }
 
+    /// The "Skip setup" button, for users who already know how to configure the app.
+    pub(super) fn offer_skip_setup(&mut self) {
+        self.show_popup(
+            "You'll have to configure the app yourself. Skip setup?",
+            &["Yes", "No"],
+            PopupKind::SkipSetup,
+        );
+    }
+
+    /// Ends the first-run setup early. What was entered so far is kept.
+    pub(super) fn skip_setup(&mut self) {
+        self.api_check = None;
+        self.text_input = None;
+        self.in_setup = false;
+        // The disclaimer opens the first step's script. If it was skipped too, it's shown
+        // on its own next.
+        let disclaimer_lines = if self.setup_step == 0 && !self.config.disclaimer_shown {
+            story::disclaimer().len()
+        } else {
+            0
+        };
+        if self.setup_step > 0 || self.line_index >= disclaimer_lines {
+            self.config.disclaimer_shown = true;
+        }
+        self.save_config();
+        self.reset_fully(true);
+    }
+
     /// Shows the disclaimer on its own, for installs set up before it existed.
     pub(super) fn show_disclaimer(&mut self) {
         self.in_disclaimer = true;
@@ -114,6 +142,15 @@ impl Controller {
                         "DDLC Desktop is up to date (version {}).",
                         crate::VERSION
                     ));
+                }
+            }
+            // Nothing anyone can do about it, and the next start checks again. Only a check
+            // asked for in settings gets an answer.
+            CheckResult::RateLimited => {
+                if self.update_check_manual {
+                    self.show_message(
+                        "GitHub is getting too many update checks right now. Try again later.",
+                    );
                 }
             }
             CheckResult::Available => self.show_popup(

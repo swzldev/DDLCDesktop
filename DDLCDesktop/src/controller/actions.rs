@@ -3,7 +3,10 @@
 use super::Controller;
 use super::menu::ButtonAction;
 use crate::character::Character;
-use crate::config::{InputMode, MAX_AUTO_SPEED, MIN_AUTO_SPEED};
+use crate::config::{InputMode, MAX_AUTO_SPEED, MAX_SOUND_VOLUME, MIN_AUTO_SPEED};
+
+/// How much one press of "Volume -" or "Volume +" changes the UI sound volume.
+const SOUND_VOLUME_STEP: u32 = super::music::VOLUME_STEP;
 use crate::services::autostart;
 use crate::text_edit::EditCommand;
 
@@ -14,6 +17,7 @@ impl Controller {
         match action {
             A::Close => self.close(),
             A::Quit => self.close(),
+            A::SkipSetup => self.offer_skip_setup(),
             A::ToggleAuto => self.auto_mode = !self.auto_mode,
             A::Reset => self.reset_fully(false),
             A::ToggleInputMode => self.toggle_input_mode(),
@@ -39,6 +43,28 @@ impl Controller {
                 };
                 self.save_config();
             }
+            A::ToggleUiSounds => {
+                self.config.ui_sounds = !self.config.ui_sounds;
+                self.save_config();
+            }
+            A::SoundVolumeDown | A::SoundVolumeUp => {
+                let volume = self.config.sound_volume;
+                self.config.sound_volume = if action == A::SoundVolumeUp {
+                    (volume + SOUND_VOLUME_STEP).min(MAX_SOUND_VOLUME)
+                } else {
+                    volume.saturating_sub(SOUND_VOLUME_STEP)
+                };
+                self.save_config();
+                // The page shows the volume.
+                self.open_settings(super::SettingsPage::Audio);
+            }
+            A::ToggleMusic => self.toggle_music(),
+            A::MusicVolumeDown => self.change_music_volume(false),
+            A::MusicVolumeUp => self.change_music_volume(true),
+            A::ToggleShuffle => self.toggle_shuffle(),
+            A::MusicPlayPause => self.music_play_pause(),
+            A::MusicNext => self.music_next(),
+            A::MusicPrevious => self.music_previous(),
             A::ToggleRichPresence => {
                 self.config.rpc_enable = !self.config.rpc_enable;
                 self.update_presence(self.config.rpc_enable);
@@ -65,6 +91,7 @@ impl Controller {
             A::CheckForUpdatesNow => self.check_for_updates_now(),
             A::OpenReleaseNotes => self.open_link(crate::services::updater::RELEASES_URL),
             A::OpenDiscord => self.open_link(crate::services::DISCORD_INVITE),
+            A::OpenModelList => self.open_link(crate::services::OPENROUTER_MODELS),
             A::SwitchCharacter(character) => self.switch_character(character),
             A::Edit(field) => self.begin_text_input(field),
 

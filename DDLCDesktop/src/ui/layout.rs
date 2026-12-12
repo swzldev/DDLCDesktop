@@ -43,7 +43,6 @@ pub mod metrics {
     pub const TEXTBOX_Y: f32 = 0.7;
     /// How bright the character is drawn while a choice menu or popup covers her.
     pub const DIMMED_CHARACTER_BRIGHTNESS: f32 = 0.75;
-    pub const HEAD_Y: f32 = 0.001;
 
     pub const POPUP_W: f32 = 0.6;
     pub const POPUP_H: f32 = 0.25;

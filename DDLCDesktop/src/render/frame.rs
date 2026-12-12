@@ -79,6 +79,10 @@ pub struct SpriteItem {
     pub placement: Placement,
     /// Colour multiplier: 1.0 draws the image as is, lower values darken it.
     pub brightness: f32,
+    /// Images of the same size stacked on top of `path` before it is scaled, like the
+    /// game builds its character sprites. Scaling the pieces one by one would leave thin
+    /// see-through seams where they meet.
+    pub layers: Vec<PathBuf>,
 }
 
 impl SpriteItem {
@@ -87,7 +91,14 @@ impl SpriteItem {
             path,
             placement,
             brightness: 1.0,
+            layers: Vec::new(),
         }
+    }
+
+    /// The same sprite with `layers` stacked on top (see [`SpriteItem::layers`]).
+    pub fn with_layers(mut self, layers: Vec<PathBuf>) -> Self {
+        self.layers = layers;
+        self
     }
 
     /// The same sprite drawn at `brightness` (see [`SpriteItem::brightness`]).

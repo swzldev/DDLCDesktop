@@ -20,14 +20,21 @@ type ScaledKey = (PathBuf, u32, u32, Borders, Borders);
 #[derive(Default)]
 pub struct SpriteCache {
     originals: HashMap<PathBuf, Option<Arc<RgbaImage>>>,
+    /// Stacked images (see [`SpriteCache::composite`]), under a made-up path.
+    composites: HashMap<PathBuf, Arc<RgbaImage>>,
     scaled: HashMap<ScaledKey, Arc<Pixmap>>,
 }
 
 const MAX_SCALED_ENTRIES: usize = 48;
+/// Each full-size character sprite is a few MB; only recent poses are worth keeping.
+const MAX_COMPOSITES: usize = 8;
 
 impl SpriteCache {
     /// Loads (once) the original image.
     pub fn original(&mut self, path: &Path) -> Option<Arc<RgbaImage>> {
+        if let Some(image) = self.composites.get(path) {
+            return Some(image.clone());
+        }
         self.originals
             .entry(path.to_path_buf())
             .or_insert_with(|| match image::open(path) {
@@ -38,6 +45,32 @@ impl SpriteCache {
                 }
             })
             .clone()
+    }
+
+    /// Stacks `layers` on top of `base`, all at their top-left corner and full size, and
+    /// returns a path that [`SpriteCache::scaled`] accepts for the result.
+    pub fn composite(&mut self, base: &Path, layers: &[PathBuf]) -> Option<PathBuf> {
+        let mut key = base.as_os_str().to_owned();
+        for layer in layers {
+            key.push("|");
+            key.push(layer);
+        }
+        let key = PathBuf::from(key);
+        if self.composites.contains_key(&key) {
+            return Some(key);
+        }
+
+        let mut image = (*self.original(base)?).clone();
+        for layer in layers {
+            if let Some(layer) = self.original(layer) {
+                imageops::overlay(&mut image, &*layer, 0, 0);
+            }
+        }
+        if self.composites.len() >= MAX_COMPOSITES {
+            self.composites.clear();
+        }
+        self.composites.insert(key.clone(), Arc::new(image));
+        Some(key)
     }
 
     /// The image resampled to exactly `width` x `height`, premultiplied for drawing.

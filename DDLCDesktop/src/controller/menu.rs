@@ -8,7 +8,7 @@
 use super::Controller;
 use super::input::InputField;
 use crate::character::Character;
-use crate::config::InputMode;
+use crate::config::{InputMode, MAX_SOUND_VOLUME};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
@@ -21,6 +21,10 @@ pub enum Menu {
 pub enum SettingsPage {
     Root,
     Application,
+    /// UI sounds and music settings.
+    Audio,
+    /// Music controls, opened from the main menu.
+    Music,
     Discord,
     Api,
     Character,
@@ -43,6 +47,17 @@ pub enum ButtonAction {
     ToggleRunInBackground,
     ToggleRunOnBoot,
     CycleAutoSpeed,
+    ToggleUiSounds,
+    SoundVolumeDown,
+    SoundVolumeUp,
+    // music (the Music page, the music settings and setup)
+    ToggleMusic,
+    MusicVolumeDown,
+    MusicVolumeUp,
+    ToggleShuffle,
+    MusicPlayPause,
+    MusicNext,
+    MusicPrevious,
     ToggleRichPresence,
     ToggleRichPresenceCharacter,
     ToggleWindowControl,
@@ -51,9 +66,11 @@ pub enum ButtonAction {
     CheckForUpdatesNow,
     OpenReleaseNotes,
     OpenDiscord,
+    OpenModelList,
     SwitchCharacter(Character),
     Edit(InputField),
     // setup
+    SkipSetup,
     Quit,
     // text input
     InputSubmit,
@@ -90,17 +107,25 @@ impl Controller {
         use ButtonAction as A;
         use SettingsPage as P;
 
+        let cfg = &self.config;
         if self.text_input.is_some() {
-            return vec![
+            let mut buttons = vec![
                 button("Submit", A::InputSubmit),
                 button("Clear", A::InputClear),
                 button("Copy", A::InputCopy),
                 button("Paste", A::InputPaste),
                 button("Cancel", A::InputCancel),
             ];
+            if self.in_setup {
+                buttons.push(toggle("Music: ", cfg.music_enabled, A::ToggleMusic));
+                buttons.push(button("Skip setup", A::SkipSetup));
+            }
+            if self.text_input.as_ref().map(|input| input.field) == Some(InputField::Model) {
+                buttons.push(button("OpenRouter model list", A::OpenModelList));
+            }
+            return buttons;
         }
 
-        let cfg = &self.config;
         let back = |page| button("Back", A::Open(page));
 
         match self.menu {
@@ -121,17 +146,19 @@ impl Controller {
                     toggle("Auto: ", self.auto_mode, A::ToggleAuto),
                     button("Reset", A::Reset),
                     input_mode,
+                    button("Music", A::Open(P::Music)),
                     button("Settings", A::Open(P::Root)),
                 ]
             }
             Menu::Settings(P::Root) => vec![
                 button("Application", A::Open(P::Application)),
+                button("Audio", A::Open(P::Audio)),
                 button("Discord RPC", A::Open(P::Discord)),
                 button("API", A::Open(P::Api)),
                 button("Character", A::Open(P::Character)),
                 button("User", A::Open(P::User)),
                 button("Updates", A::Open(P::Updates)),
-                button("Join Discord", A::OpenDiscord),
+                button("Discord", A::OpenDiscord),
                 button("Back", A::BackToMain),
             ],
             Menu::Settings(P::Application) => vec![
@@ -150,6 +177,50 @@ impl Controller {
                 ),
                 back(P::Root),
             ],
+            Menu::Settings(P::Audio) => {
+                let mut sounds_down = button("SFX -", A::SoundVolumeDown);
+                sounds_down.enabled = cfg.ui_sounds && cfg.sound_volume > 0;
+                let mut sounds_up = button("SFX +", A::SoundVolumeUp);
+                sounds_up.enabled = cfg.ui_sounds && cfg.sound_volume < MAX_SOUND_VOLUME;
+                let [music_down, music_up] = self.music_volume_buttons("Music -", "Music +");
+                vec![
+                    toggle("SFX: ", cfg.ui_sounds, A::ToggleUiSounds),
+                    sounds_down,
+                    sounds_up,
+                    toggle("Music: ", cfg.music_enabled, A::ToggleMusic),
+                    music_down,
+                    music_up,
+                    toggle("Shuffle: ", cfg.music_shuffle, A::ToggleShuffle),
+                    back(P::Root),
+                ]
+            }
+            Menu::Settings(P::Music) => {
+                let on = cfg.music_enabled && self.services.music.status().is_some();
+                let mut play_pause = button(
+                    if self.is_music_playing() {
+                        "Pause"
+                    } else {
+                        "Play"
+                    },
+                    A::MusicPlayPause,
+                );
+                let mut previous = button("Previous", A::MusicPrevious);
+                let mut next = button("Next", A::MusicNext);
+                for b in [&mut play_pause, &mut previous, &mut next] {
+                    b.enabled = on;
+                }
+                let [down, up] = self.music_volume_buttons("Volume -", "Volume +");
+                vec![
+                    play_pause,
+                    previous,
+                    next,
+                    toggle("Shuffle: ", cfg.music_shuffle, A::ToggleShuffle),
+                    toggle("Music: ", cfg.music_enabled, A::ToggleMusic),
+                    down,
+                    up,
+                    button("Back", A::BackToMain),
+                ]
+            }
             Menu::Settings(P::Discord) => {
                 let mut show_character = toggle(
                     "Display character: ",
@@ -176,6 +247,12 @@ impl Controller {
                 ];
                 if cfg.api == crate::config::ApiProvider::Custom {
                     buttons.push(button("Endpoint", A::Edit(InputField::Endpoint)));
+                }
+                // Nothing to change while a new key or model is being checked.
+                if self.is_checking_api() {
+                    for b in &mut buttons {
+                        b.enabled = false;
+                    }
                 }
                 buttons.push(back(P::Root));
                 buttons
@@ -224,8 +301,29 @@ impl Controller {
                     back(P::Root),
                 ]
             }
+            // The disclaimer on its own (for older installs) can't be skipped.
+            Menu::Setup if self.in_setup => {
+                let mut skip = button("Skip setup", A::SkipSetup);
+                skip.enabled = !self.is_checking_api();
+                vec![
+                    // Setup has no settings, so music can be turned off here.
+                    toggle("Music: ", cfg.music_enabled, A::ToggleMusic),
+                    skip,
+                    button("Quit", A::Quit),
+                ]
+            }
             Menu::Setup => vec![button("Quit", A::Quit)],
         }
+    }
+
+    /// Music volume down/up buttons, disabled at the ends and while music is off.
+    fn music_volume_buttons(&self, down: &str, up: &str) -> [ButtonSpec; 2] {
+        let cfg = &self.config;
+        let mut down = button(down, ButtonAction::MusicVolumeDown);
+        down.enabled = cfg.music_enabled && cfg.music_volume > 0;
+        let mut up = button(up, ButtonAction::MusicVolumeUp);
+        up.enabled = cfg.music_enabled && cfg.music_volume < MAX_SOUND_VOLUME;
+        [down, up]
     }
 
     /// Opens a settings page and shows its description in the textbox.
@@ -236,6 +334,11 @@ impl Controller {
         let cfg = &self.config;
         let text = match page {
             SettingsPage::Root => Some("Choose an option...".to_string()),
+            SettingsPage::Audio => Some(format!(
+                "SFX volume: {}% | Music volume: {}%\nChoose an option...",
+                cfg.sound_volume, cfg.music_volume
+            )),
+            SettingsPage::Music => Some(self.music_page_text()),
             SettingsPage::Api => {
                 let mut text = format!("API: {} | Model: {}\n", cfg.api.display_name(), cfg.model);
                 if cfg.api == crate::config::ApiProvider::Custom {

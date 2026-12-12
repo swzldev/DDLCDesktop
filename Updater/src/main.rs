@@ -44,7 +44,11 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("Error: {e:#}");
             console::pause_if_own_window();
-            ExitCode::from(2)
+            if e.chain().any(|c| c.is::<github::RateLimited>()) {
+                ExitCode::from(github::RateLimited::EXIT_CODE)
+            } else {
+                ExitCode::from(2)
+            }
         }
     };
 

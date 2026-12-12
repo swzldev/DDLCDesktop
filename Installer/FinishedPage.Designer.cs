@@ -62,7 +62,7 @@
             linkLabel1.Size = new Size(125, 15);
             linkLabel1.TabIndex = 6;
             linkLabel1.TabStop = true;
-            linkLabel1.Text = "discord.gg/vyKrgetbzz";
+            linkLabel1.Text = "discord.gg/ffYpaKHXyq";
             // 
             // startDDLCDesktop
             // 
