@@ -92,6 +92,9 @@ pub struct Config {
     pub music_volume: u32,
     /// Play the soundtrack in a random order.
     pub music_shuffle: bool,
+    /// File name of the last track played (e.g. "2.ogg"); music starts there next time.
+    /// Empty: the first track.
+    pub music_track: String,
 
     // discord
     pub rpc_enable: bool,
@@ -142,6 +145,7 @@ impl Default for Config {
             music_enabled: true,
             music_volume: 40,
             music_shuffle: false,
+            music_track: String::new(),
             rpc_enable: true,
             rpc_display_current_character: true,
             api: ApiProvider::OpenRouter,
@@ -191,6 +195,7 @@ impl Config {
             music_volume: int_or("music_volume", d.music_volume.into())
                 .clamp(0, MAX_SOUND_VOLUME.into()) as u32,
             music_shuffle: bool_or("music_shuffle", d.music_shuffle),
+            music_track: str_or("music_track", &d.music_track),
             rpc_enable: bool_or("rpc_enable", d.rpc_enable),
             rpc_display_current_character: bool_or(
                 "rpc_display_current_character",
@@ -241,6 +246,7 @@ impl Config {
         put("music_enabled", json!(self.music_enabled));
         put("music_volume", json!(self.music_volume));
         put("music_shuffle", json!(self.music_shuffle));
+        put("music_track", json!(self.music_track));
         put("rpc_enable", json!(self.rpc_enable));
         put(
             "rpc_display_current_character",

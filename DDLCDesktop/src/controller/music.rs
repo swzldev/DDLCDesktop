@@ -13,6 +13,8 @@ impl Controller {
         let music = &mut self.services.music;
         music.set_volume(self.config.music_volume);
         music.set_shuffle(self.config.music_shuffle);
+        // Carry on with the song from last time (from its start).
+        music.select(&self.config.music_track);
         if self.config.music_enabled {
             music.play();
         }
@@ -26,7 +28,22 @@ impl Controller {
     /// Moves on to the next track when one ends.
     pub(super) fn tick_music(&mut self) {
         if self.services.music.tick() {
+            self.remember_track();
             self.refresh_music_page();
+        }
+    }
+
+    /// Saves which song is playing, so the next start begins with it.
+    fn remember_track(&mut self) {
+        let Some(file) = self.services.music.current_file() else {
+            return;
+        };
+        if self.config.music_track != file {
+            self.config.music_track = file.to_string();
+            // A saved config marks setup as done; setup saves everything at its end.
+            if !self.in_setup {
+                self.save_config();
+            }
         }
     }
 
@@ -73,11 +90,13 @@ impl Controller {
 
     pub(super) fn music_next(&mut self) {
         self.services.music.next();
+        self.remember_track();
         self.refresh_music_page();
     }
 
     pub(super) fn music_previous(&mut self) {
         self.services.music.previous();
+        self.remember_track();
         self.refresh_music_page();
     }
 

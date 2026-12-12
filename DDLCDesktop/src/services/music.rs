@@ -37,6 +37,7 @@ const TRACKS: &[(&str, &str)] = &[
 const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
 
 struct Track {
+    file: &'static str,
     path: PathBuf,
     name: &'static str,
 }
@@ -71,6 +72,7 @@ impl MusicPlayer {
         let tracks: Vec<Track> = TRACKS
             .iter()
             .map(|(file, name)| Track {
+                file,
                 path: bgm_dir.join(file),
                 name,
             })
@@ -91,6 +93,19 @@ impl MusicPlayer {
             volume: 0.5,
             shuffle: false,
             rng: seed | 1,
+        }
+    }
+
+    /// File name of the current track (e.g. "2.ogg"), to remember between runs.
+    pub fn current_file(&self) -> Option<&'static str> {
+        self.tracks.get(self.current).map(|t| t.file)
+    }
+
+    /// Makes the track with file name `file` the current one, if it is in the soundtrack.
+    /// Takes effect the next time music starts.
+    pub fn select(&mut self, file: &str) {
+        if let Some(index) = self.tracks.iter().position(|t| t.file == file) {
+            self.current = index;
         }
     }
 
@@ -231,6 +246,7 @@ mod tests {
         let mut player = MusicPlayer::new(None, Path::new("does-not-exist"));
         player.tracks = (0..count)
             .map(|i| Track {
+                file: TRACKS[i].0,
                 path: PathBuf::from(format!("{i}.ogg")),
                 name: TRACKS[i].1,
             })
@@ -268,6 +284,15 @@ mod tests {
             player.previous();
             assert_eq!(player.current, *expected);
         }
+    }
+
+    #[test]
+    fn selects_a_remembered_track() {
+        let mut player = player_with(3);
+        player.select("2.ogg");
+        assert_eq!(player.current_file(), Some("2.ogg"));
+        player.select("not-a-track.ogg");
+        assert_eq!(player.current_file(), Some("2.ogg"));
     }
 
     #[test]
