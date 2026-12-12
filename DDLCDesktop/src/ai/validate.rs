@@ -10,7 +10,7 @@
 
 use serde_json::Value;
 
-use super::client::{AiClient, Pending, post, transport_error};
+use super::client::{AiClient, Pending, post_reply, transport_error};
 use super::response::{api_error, interpret};
 use super::{AiError, Endpoint};
 use crate::character::Character;
@@ -50,6 +50,7 @@ impl AiClient {
         character: Character,
     ) -> PendingCheck {
         let http = self.http.clone();
+        let no_schema = self.no_schema.clone();
         self.spawn(
             async move {
                 if endpoint.url.is_empty() {
@@ -63,7 +64,7 @@ impl AiClient {
                             .into(),
                     );
                 }
-                match post(&http, &endpoint, &payload).await {
+                match post_reply(&http, &no_schema, &endpoint, &payload, character).await {
                     Ok(body) => model_outcome(&body, character),
                     Err(e) => CheckOutcome::Unknown(e.to_string()),
                 }

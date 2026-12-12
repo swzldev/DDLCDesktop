@@ -53,6 +53,20 @@ impl Profile {
         format!("[{}]", names.join(","))
     }
 
+    /// Expression names offered to the model.
+    pub fn expression_names(&self) -> Vec<&'static str> {
+        self.expressions
+            .iter()
+            .filter(|e| e.advertised)
+            .map(|e| e.name)
+            .collect()
+    }
+
+    /// Pose names offered to the model.
+    pub fn pose_names(&self) -> Vec<&'static str> {
+        self.poses.iter().map(|p| p.name).collect()
+    }
+
     /// `[a,b,c]` list of pose names for the system prompt.
     pub fn pose_list(&self) -> String {
         let names: Vec<_> = self.poses.iter().map(|p| p.name).collect();
