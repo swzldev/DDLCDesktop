@@ -144,6 +144,15 @@ impl Controller {
                     ));
                 }
             }
+            // Nothing anyone can do about it, and the next start checks again. Only a check
+            // asked for in settings gets an answer.
+            CheckResult::RateLimited => {
+                if self.update_check_manual {
+                    self.show_message(
+                        "GitHub is getting too many update checks right now. Try again later.",
+                    );
+                }
+            }
             CheckResult::Available => self.show_popup(
                 "A new update is available! Download it now?",
                 &["Yes", "No"],

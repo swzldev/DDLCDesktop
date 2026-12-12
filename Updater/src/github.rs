@@ -18,6 +18,24 @@ pub const DEFAULT_REPO: &str = "swzldev/DDLCDesktop";
 
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// GitHub refused the request because too many were made (it allows 60 an hour without a
+/// token). The command exits with [`RateLimited::EXIT_CODE`] so the app can tell.
+#[derive(Debug)]
+pub struct RateLimited;
+
+impl RateLimited {
+    /// Exit code for a rate-limited check, read by DDLCDesktop (services/updater.rs).
+    pub const EXIT_CODE: u8 = 3;
+}
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub's rate limit was reached. Try again in a while (or set GITHUB_TOKEN).")
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
 #[derive(Debug, Clone)]
 pub struct Release {
     pub version: Version,
@@ -181,13 +199,16 @@ fn check_status(response: Response, repo: &str) -> Result<Response> {
     if status.is_success() {
         return Ok(response);
     }
-    let rate_limited = response
-        .headers()
-        .get("x-ratelimit-remaining")
-        .is_some_and(|v| v == "0");
+    // The primary limit sets the remaining count to 0; secondary limits send retry-after.
+    let headers = response.headers();
+    let rate_limited = status == StatusCode::TOO_MANY_REQUESTS
+        || headers
+            .get("x-ratelimit-remaining")
+            .is_some_and(|v| v == "0")
+        || headers.contains_key("retry-after");
     match status {
         StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS if rate_limited => {
-            bail!("GitHub's rate limit was reached. Try again in a while (or set GITHUB_TOKEN).")
+            Err(RateLimited.into())
         }
         StatusCode::NOT_FOUND => bail!("Repository {repo} was not found on GitHub"),
         _ => bail!("GitHub returned an error: {status}"),
