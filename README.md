@@ -156,6 +156,23 @@ When reporting a bug, please include as much information as possible: your `conf
 
 ## Changelog
 
+### [3.1.0]
+#### New
+- Background music: DDLC's soundtrack plays in the background, with a Music page in the main menu (play/pause, previous, next, shuffle, on/off and volume). It carries on from the last song played.
+- UI sound effects when hovering over and clicking buttons, with an Audio settings page for sound effects and music volume.
+- API keys and models are checked when they're entered, in settings and during setup, with a clear message when one doesn't work.
+- A "Skip setup" button, a Music on/off button during setup, and an "OpenRouter model list" button when choosing a model.
+- Replies use structured output (a JSON schema) on APIs and models that support it, so far fewer replies fail to parse.
+- Shorter replies (5-10 lines) and an improved prompt, including a proper Obsessive preset for Sayori (it was a copy of her Romantic one).
+#### Fixed
+- The window no longer stays the wrong size and cuts off the character and textbox when the character resizes.
+- Thin lines between the character's head and the two halves of her body are gone.
+- Slow local and thinking models no longer time out after 30 seconds.
+- Non-English languages no longer confuse models with a rule against accented characters.
+- A warning popup when Custom API mode is chosen with no endpoint set.
+- GitHub rate limits on the automatic update check are ignored instead of showing an error.
+- Updated the Discord invite link.
+
 ### [3.0.0]
 #### New
 - The main app and updater have been completely rebuilt from the ground up in Rust, fixing a ton of memory safety issues and minor bugs that arise from my lack of C++ knowledge when building the original version of this app.
