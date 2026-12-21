@@ -36,6 +36,8 @@
 - They sometimes start talking on their own, and other club members drop by to visit.
 - Replies appear while they're being written, and free models back each other up when one is busy.
 
+The [guide](docs/GUIDE.md) explains how these work, what is sent where, and how to work on the code.
+
 ## Installation
 As of v2.0.0, installation is super simple and only takes a few steps.
 
@@ -124,9 +126,8 @@ The controls are made up of a number of events that the character listens for:
 
 ### User interactions
 - **Responding to them:** After a conversation finishes, they may give up to 4 options you can reply with by pressing it's corresponding button. You can also press the **Input Mode** button to switch to custom mode and write your own reply. Whilst in custom mode, you can press the **Input Mode** button to toggle back to choice mode.
-
 - **Poem:** Pick eight words, one at a time, and they write a poem with them.
-- **Quiet:** They may speak up on their own after 20-60 quiet minutes, or have a visitor. They don't during full-screen apps or while you're away from the computer. Turn on **Quiet** to stop it altogether.
+- **Quiet:** They may speak up on their own after 20-60 quiet minutes, or have a visitor. They don't during full-screen apps or while you're away from the computer. Turn on **Quiet** to stop it altogether (it is on by default with models that cost money).
 - **Scrolling the buttons:** If the buttons don't all fit, use the mouse wheel or the arrows at either end.
 
 ### Resetting conversations
@@ -136,7 +137,7 @@ By default, the app caches previous conversations and interactions to provide co
 > You can also manually delete the file `character_state.json` generated after the app closes. NOTE: As of v3.0.0, this no longer works, and is also not recommended, since the reset button rarely breaks now.
 
 > [!TIP]
-> You can disable conversation history by setting the `"message_history_size"` field in `config.json` to 0 (not recommended). By default as much of the conversation is sent as fits; a lower value reduces the cost per interaction for long conversations with paid models.
+> You can disable conversation history by setting the `"message_history_size"` field in `config.json` to 0 (not recommended). A lower value sends less of the conversation, which reduces the cost per interaction with paid models.
 
 ## FAQ
 
@@ -156,7 +157,7 @@ If you encounter any issues, please do one of the following:
 - Join the Discord and report it in the `#bug-report` channel (preferred — I'm most active there and can often help with troubleshooting).
 - Open an issue on the [GitHub issues page](https://github.com/swzldev/DDLCDesktop/issues).
 
-When reporting a bug, please include as much information as possible: your `config.json` settings, API used, model used, and any error messages. As a minimum, upload `log.txt` and a screenshot of the error (if applicable). After v3.0.0, these files are located at `%APPDATA%/DDLCDesktop/`, otherwise they should be next to the .exe file. If you can't find it, I'll happily help you out in the Discord.
+When reporting a bug, please include as much information as possible: your `config.json` settings, API used, model used, and any error messages. As a minimum, upload `log.txt` (look through it first: replies that couldn't be read are logged in full) and a screenshot of the error (if applicable). After v3.0.0, these files are located at `%APPDATA%/DDLCDesktop/`, otherwise they should be next to the .exe file. If you can't find it, I'll happily help you out in the Discord.
 
 ### Known issues
 - Some models may produce invalid outputs causing crashes. If this happens, try resetting or switching to a different model. This should prompt an in-app error where the character will tell you something has gone wrong, but you can also try resetting and see if that solves your issue.
@@ -172,14 +173,17 @@ When reporting a bug, please include as much information as possible: your `conf
 - Replies are streamed: the character starts talking while the rest is still being written.
 - When a free OpenRouter model is busy or silent, others are asked right away, and the first to answer wins. Models that failed are left out until they work again.
 - A reply that breaks off halfway is finished by another model.
+- Models that think before they answer are waited for, as long as they are thinking.
 - Optional Gemini and Groq keys as backups (Settings -> API -> Backup keys).
 - Replies are no longer kept to 5-10 lines, and far more of the conversation is sent along.
 - Characters remember lasting facts about you, even after a reset.
 - The poem game.
 - Characters start conversations on their own, and other club members visit. The Quiet button turns both off.
+- A [guide](docs/GUIDE.md) to the features, privacy and the code.
 - Yuri's turned-aside pose, with its five expressions and both outfits.
 - In-character lines when no model can answer, instead of an error. What you typed is kept.
 #### Fixed
+- Account ids and API keys are hidden in `log.txt`.
 - The window stands on the taskbar instead of behind it, stays on the monitor it was dragged to, and always returns to its right size.
 - Starting the app twice shows the running copy, instead of two overwriting each other's history.
 - Long popup messages no longer run into their buttons, and long input scrolls.
