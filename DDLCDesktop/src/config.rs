@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::character::Character;
-use crate::secrets::{Keyring, SecretStore};
+use crate::secrets::{self, Keyring, SecretStore};
 use crate::util::write_json_atomic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +69,10 @@ impl InputMode {
     }
 }
 
+/// Google's free models, best first. Used with a Gemini key.
+pub const GEMINI_MODELS: [&str; 3] =
+    ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"];
+
 pub const MIN_AUTO_SPEED: i32 = 1;
 pub const MAX_AUTO_SPEED: i32 = 5;
 /// Highest UI sound and music volume (percent).
@@ -111,6 +115,13 @@ pub struct Config {
     /// Output token limit. `0` means unlimited.
     pub max_tokens: u32,
 
+    // backups for OpenRouter's free models
+    /// A Gemini API key: with one, Google is asked as well (see `ai::request::routes`).
+    /// Kept in the credential store only (see [`ConfigStore::save_gemini_key`]).
+    pub gemini_key: String,
+    /// A Groq API key: one more service to ask, kept like the Gemini key.
+    pub groq_key: String,
+
     // user
     pub pronouns: String,
     pub user_name: String,
@@ -150,10 +161,12 @@ impl Default for Config {
             rpc_display_current_character: true,
             api: ApiProvider::OpenRouter,
             api_key: String::new(),
-            model: "meta-llama/llama-3.3-70b-instruct".into(),
+            model: "prime-intellect/intellect-4:free".into(),
             custom_endpoint: String::new(),
-            message_history_size: 6,
-            max_tokens: 2000,
+            message_history_size: 10_000, // As much as fits, see `ai::request`.
+            max_tokens: 0,
+            gemini_key: String::new(),
+            groq_key: String::new(),
             pronouns: "he/him".into(),
             user_name: "User".into(),
             language: "English".into(),
@@ -211,6 +224,8 @@ impl Config {
             message_history_size: int_or("message_history_size", d.message_history_size.into())
                 .clamp(0, u32::MAX.into()) as u32,
             max_tokens: int_or("max_tokens", d.max_tokens.into()).clamp(0, u32::MAX.into()) as u32,
+            gemini_key: d.gemini_key,
+            groq_key: d.groq_key,
             pronouns: str_or("pronouns", &d.pronouns),
             user_name: str_or("user_name", &d.user_name),
             language: str_or("language", &d.language),
@@ -281,10 +296,16 @@ impl Config {
 
 const API_KEY: &str = "api_key";
 
+fn store_or_delete(store: &dyn SecretStore, key: &str) -> anyhow::Result<()> {
+    if key.is_empty() { store.delete() } else { store.set(key) }
+}
+
 /// Loads and saves [`Config`] at a fixed path, with the API key in a [`SecretStore`].
 pub struct ConfigStore {
     path: PathBuf,
     secrets: Box<dyn SecretStore>,
+    gemini_secrets: Box<dyn SecretStore>,
+    groq_secrets: Box<dyn SecretStore>,
     /// The API key the secret store holds, as far as we know; `None` if unknown (it
     /// couldn't be read or written). Saves skip the store when the key hasn't changed.
     stored_key: Mutex<Option<String>>,
@@ -292,13 +313,25 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn new(path: PathBuf) -> Self {
-        Self::with_secrets(path, Box::new(Keyring::new()))
+        Self::with_secrets(
+            path,
+            Box::new(Keyring::new(secrets::API_KEY)),
+            Box::new(Keyring::new(secrets::GEMINI_KEY)),
+            Box::new(Keyring::new(secrets::GROQ_KEY)),
+        )
     }
 
-    pub fn with_secrets(path: PathBuf, secrets: Box<dyn SecretStore>) -> Self {
+    pub fn with_secrets(
+        path: PathBuf,
+        secrets: Box<dyn SecretStore>,
+        gemini_secrets: Box<dyn SecretStore>,
+        groq_secrets: Box<dyn SecretStore>,
+    ) -> Self {
         Self {
             path,
             secrets,
+            gemini_secrets,
+            groq_secrets,
             stored_key: Mutex::new(None),
         }
     }
@@ -317,6 +350,8 @@ impl ConfigStore {
             Err(_) => Value::Null,
         };
         let mut config = Config::from_json(&value);
+        config.gemini_key = self.gemini_secrets.get().ok().flatten().unwrap_or_default();
+        config.groq_key = self.groq_secrets.get().ok().flatten().unwrap_or_default();
 
         let file_key = value.get(API_KEY).and_then(Value::as_str).unwrap_or("");
         if file_key.is_empty() {
@@ -330,6 +365,16 @@ impl ConfigStore {
             }
         }
         config
+    }
+
+    /// Stores the Gemini key, or removes it if empty. It never goes in `config.json`.
+    pub fn save_gemini_key(&self, key: &str) -> anyhow::Result<()> {
+        store_or_delete(&*self.gemini_secrets, key)
+    }
+
+    /// The same for the Groq key.
+    pub fn save_groq_key(&self, key: &str) -> anyhow::Result<()> {
+        store_or_delete(&*self.groq_secrets, key)
     }
 
     pub fn save(&self, config: &Config) {
@@ -419,7 +464,12 @@ mod tests {
     use crate::secrets::testing::{BrokenSecrets, MemorySecrets};
 
     fn store_in(dir: &tempfile::TempDir, secrets: impl SecretStore + 'static) -> ConfigStore {
-        ConfigStore::with_secrets(dir.path().join("config.json"), Box::new(secrets))
+        ConfigStore::with_secrets(
+            dir.path().join("config.json"),
+            Box::new(secrets),
+            Box::new(MemorySecrets::default()),
+            Box::new(MemorySecrets::default()),
+        )
     }
 
     fn file(dir: &tempfile::TempDir) -> Value {
@@ -475,6 +525,26 @@ mod tests {
     }
 
     #[test]
+    fn gemini_key_stays_out_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let gemini = MemorySecrets::default();
+        let store = ConfigStore::with_secrets(
+            dir.path().join("config.json"),
+            Box::new(MemorySecrets::default()),
+            Box::new(gemini.clone()),
+            Box::new(MemorySecrets::default()),
+        );
+        store.save_gemini_key("g-1").unwrap();
+        let config = store.load();
+        assert_eq!(config.gemini_key, "g-1");
+        store.save(&config);
+        assert!(!file(&dir).to_string().contains("g-1"));
+
+        store.save_gemini_key("").unwrap();
+        assert_eq!(*gemini.0.lock().unwrap(), None);
+    }
+
+    #[test]
     fn lenient_loading() {
         let cfg = Config::from_json(&json!({
             "api": "nonsense",
@@ -487,7 +557,7 @@ mod tests {
         assert_eq!(cfg.auto_mode_speed, MAX_AUTO_SPEED);
         assert_eq!(cfg.character, Character::Yuri);
         assert!(cfg.run_on_boot);
-        assert_eq!(cfg.max_tokens, 2000);
+        assert_eq!(cfg.max_tokens, Config::default().max_tokens);
     }
 
     #[test]

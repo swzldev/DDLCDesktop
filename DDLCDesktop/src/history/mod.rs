@@ -37,6 +37,8 @@ impl ChatEntry {
 pub trait HistoryRepository {
     fn entries(&self, channel: Character) -> &[ChatEntry];
     fn append(&mut self, channel: Character, entry: ChatEntry);
+    /// Takes back the last entry (a message that never got through).
+    fn remove_last(&mut self, channel: Character);
     fn clear_channel(&mut self, channel: Character);
     fn clear_all(&mut self);
 }

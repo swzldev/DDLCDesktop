@@ -102,6 +102,13 @@ impl HistoryRepository for JsonHistoryRepository {
         self.save();
     }
 
+    fn remove_last(&mut self, channel: Character) {
+        if let Some(entries) = self.channels.get_mut(&channel.channel_id()) {
+            entries.pop();
+            self.save();
+        }
+    }
+
     fn clear_channel(&mut self, channel: Character) {
         self.channels.remove(&channel.channel_id());
         self.save();

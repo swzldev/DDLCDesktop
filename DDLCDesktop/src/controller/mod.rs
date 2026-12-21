@@ -29,9 +29,9 @@ pub use scene::{Look, Stage, Typewriter};
 
 use crate::ai::response::Style;
 use crate::platform::Area;
-use crate::ai::{AiClient, AiError, Endpoint, Interaction, PendingReply, Reply, RequestContext};
+use crate::ai::{AiClient, AiError, Interaction, Pending, PendingReply, Reply};
 use crate::character::Character;
-use crate::config::{Config, ConfigStore, InputMode};
+use crate::config::{ApiProvider, Config, ConfigStore, InputMode};
 use crate::history::{ChatEntry, HistoryRepository};
 use crate::services::music::MusicPlayer;
 use crate::services::updater::{UpdateCheck, Updater};
@@ -105,6 +105,9 @@ pub struct Controller {
     pending_reply: Option<PendingReply>,
     /// An API key or model being checked before it is saved.
     api_check: Option<ApiCheck>,
+    pending_quota: Option<Pending<Option<(u64, u64)>>>,
+    /// OpenRouter's free requests: used today, and allowed per day.
+    free_quota: Option<(u64, u64)>,
     update_check: Option<UpdateCheck>,
     /// The running check was asked for in settings, so "up to date" is worth saying.
     update_check_manual: bool,
@@ -124,6 +127,12 @@ pub struct Controller {
     line_index: usize,
     actions: Vec<String>,
     recovering_from_error: bool,
+    /// The user reached the last line while the reply is still streaming in: the next
+    /// line is shown as soon as it arrives.
+    waiting_for_line: bool,
+    /// What the character is answering and the script before it: if no model has room, the
+    /// conversation goes back to that instead of resetting.
+    interrupted_turn: Option<(Interaction, Vec<Line>)>,
     auto_mode: bool,
     auto_timer: f32,
     input_mode_switchable: bool,
@@ -140,6 +149,10 @@ pub struct Controller {
 
     commands: Vec<ShellCommand>,
 }
+
+/// Streamed lines buffered before the character starts talking: a little more waiting at
+/// the start, so the model stays ahead of the reader and the lines then flow unbroken.
+const START_AFTER_LINES: usize = 2;
 
 /// Seconds between lines in auto mode, by speed setting (1-5).
 fn auto_delay(speed: i32) -> f32 {
@@ -163,6 +176,8 @@ impl Controller {
             services,
             pending_reply: None,
             api_check: None,
+            pending_quota: None,
+            free_quota: None,
             update_check: None,
             update_check_manual: false,
             update_checked: false,
@@ -177,6 +192,8 @@ impl Controller {
             line_index: 0,
             actions: Vec::new(),
             recovering_from_error: false,
+            waiting_for_line: false,
+            interrupted_turn: None,
             auto_mode: false,
             auto_timer: 0.0,
             input_mode_switchable: false,
@@ -309,6 +326,7 @@ impl Controller {
         }
         self.poll_update_check();
         self.poll_api_check();
+        self.poll_free_quota();
         self.tick_music();
 
         if self.popup.is_some() {
@@ -323,14 +341,8 @@ impl Controller {
             }
         }
 
+        self.poll_reply();
         match self.phase {
-            Phase::Thinking => {
-                let result = self.pending_reply.as_ref().and_then(PendingReply::poll);
-                if let Some(result) = result {
-                    self.pending_reply = None;
-                    self.on_reply(result);
-                }
-            }
             Phase::Talking if self.auto_mode && !self.dialogue.is_typing() => {
                 self.auto_timer += dt;
                 if self.auto_timer >= auto_delay(self.config.auto_mode_speed) {
@@ -368,6 +380,7 @@ impl Controller {
             self.update_checked = true;
             self.start_update_check(false);
         }
+        self.ask_free_quota();
         self.begin_think(Interaction::WindowOpen);
     }
 
@@ -376,21 +389,100 @@ impl Controller {
         self.choice = None;
         self.display_think();
         self.phase = Phase::Thinking;
+        // Streamed lines collect here until there are enough to start talking.
+        let interrupted = std::mem::take(&mut self.script);
+        self.interrupted_turn = Some((interaction.clone(), interrupted));
+        self.waiting_for_line = false;
 
         let character = self.config.character;
         let action = interaction.describe(self.config.display_user_name(), character);
         let current = ChatEntry::user_action(action);
 
-        let context = RequestContext::from_config(&self.config);
-        let payload = context.build_payload(self.services.history.entries(character), &current);
+        let history = self.services.history.entries(character);
+        let routes = crate::ai::routes(
+            &self.config,
+            history,
+            &current,
+        );
         self.services.history.append(character, current);
 
         // Replacing the handle cancels any request still in flight.
         self.pending_reply = Some(self.services.ai.send(
-            Endpoint::from_config(&self.config),
-            payload,
+            routes,
             character,
         ));
+    }
+
+    /// Takes in streamed lines and, at the end, the finished reply.
+    fn poll_reply(&mut self) {
+        let Some(pending) = &self.pending_reply else {
+            return;
+        };
+        let mut lines: Vec<Line> = std::iter::from_fn(|| pending.next_line()).collect();
+        let result = pending.poll();
+        if result.is_some() {
+            // Lines sent just before the result.
+            lines.extend(std::iter::from_fn(|| pending.next_line()));
+        }
+
+        match self.phase {
+            Phase::Thinking => {
+                self.script.extend(lines);
+                if result.is_none() && self.script.len() >= START_AFTER_LINES {
+                    self.dialogue.set_speed(50.0);
+                    self.phase = Phase::Talking;
+                    self.line_index = 0;
+                    self.display_current_line();
+                }
+            }
+            Phase::Talking => {
+                self.script.extend(lines);
+                self.show_waiting_line();
+            }
+            _ => {}
+        }
+
+        let Some(result) = result else {
+            return;
+        };
+        self.pending_reply = None;
+        if self.phase != Phase::Talking {
+            self.on_reply(result);
+            return;
+        }
+        // Already talking: the reply only adds what the stream couldn't.
+        match result {
+            Ok(reply) => {
+                if reply.lines.len() > self.script.len() {
+                    self.script.extend_from_slice(&reply.lines[self.script.len()..]);
+                }
+                self.services.history.append(self.config.character, reply.history_entry);
+                if self.config.character.has_casual_outfit() {
+                    self.look.style = reply.style;
+                }
+                self.actions = reply.actions;
+            }
+            Err(e) => {
+                log::error!("The reply ended badly after it started: {e}");
+                self.actions.clear();
+            }
+        }
+        if !self.show_waiting_line() && self.waiting_for_line {
+            // Nothing more is coming: finish the script as normal.
+            self.waiting_for_line = false;
+            self.advance();
+        }
+    }
+
+    /// Moves on to a line that has just arrived if the user was waiting for it.
+    fn show_waiting_line(&mut self) -> bool {
+        if self.waiting_for_line && self.line_index + 1 < self.script.len() {
+            self.waiting_for_line = false;
+            self.line_index += 1;
+            self.display_current_line();
+            return true;
+        }
+        false
     }
 
     fn on_reply(&mut self, result: Result<Reply, AiError>) {
@@ -399,14 +491,21 @@ impl Controller {
             Ok(reply) => reply,
             Err(e) => {
                 log::error!("AI request failed: {e}");
+                // A local server that can't be reached is for the user to start.
+                let temporary = e.is_temporary()
+                    && !(self.config.api == ApiProvider::Custom && matches!(e, AiError::Transport(_)));
+                if let Some((turn, script)) = self.interrupted_turn.take()
+                    && (temporary)
+                {
+                    self.turn_failed(turn, script);
+                    return;
+                }
                 self.handle_error(&e.to_string());
                 return;
             }
         };
 
-        self.services
-            .history
-            .append(self.config.character, reply.history_entry);
+        self.services.history.append(self.config.character, reply.history_entry);
         self.look.style = if self.config.character.has_casual_outfit() {
             reply.style
         } else {
@@ -420,6 +519,29 @@ impl Controller {
         } else {
             self.play_script(reply.lines);
         }
+    }
+
+    /// Nobody could answer for now: take the turn back and carry on as before.
+    fn turn_failed(&mut self, turn: Interaction, interrupted: Vec<Line>) {
+        self.services.history.remove_last(self.config.character);
+        self.script = interrupted;
+        self.resume_last_line();
+        if let Interaction::CustomMessage(text) = turn {
+            self.chat_input.set_text(&text);
+        }
+        self.show_message(
+            "All the AI models are busy right now. Nothing is lost: try again in a minute.",
+        );
+    }
+
+    /// Back to the user, with the last line said on screen again.
+    fn resume_last_line(&mut self) {
+        let last = self.script.last().map_or("", |line| &line.saying);
+        self.dialogue.set_speed(50.0);
+        self.dialogue.say(last);
+        self.dialogue.finish();
+        self.end_turn();
+        self.input_mode_switchable = self.phase != Phase::Idle;
     }
 
     /// Starts playing `lines` from the first one.
@@ -482,6 +604,15 @@ impl Controller {
             return;
         }
 
+        // The reply is still being written: wait for its next line instead of ending.
+        if self.pending_reply.is_some()
+            && self.phase == Phase::Talking
+            && self.line_index + 1 >= self.script.len()
+        {
+            self.waiting_for_line = true;
+            return;
+        }
+
         self.line_index += 1;
         if self.line_index < self.script.len() {
             self.display_current_line();
@@ -497,7 +628,16 @@ impl Controller {
             self.show_setup_step();
         } else if self.in_disclaimer {
             self.finish_disclaimer();
-        } else if self.actions.is_empty() {
+        } else {
+            self.end_turn();
+        }
+    }
+
+    /// The character is done talking: over to the user.
+    fn end_turn(&mut self) {
+        // The user's answer is next.
+        self.services.ai.warm_up(crate::ai::services(&self.config));
+        if self.actions.is_empty() {
             self.phase = Phase::Idle;
             self.refresh_display();
         } else {
@@ -564,8 +704,16 @@ impl Controller {
     }
 
     fn show_popup(&mut self, message: &str, options: &[&str], kind: PopupKind) {
+        // About what fits in the box; error messages from servers can be much longer.
+        const MAX_CHARS: usize = 180;
+        let mut message = message.to_string();
+        if let Some((end, _)) = message.char_indices().nth(MAX_CHARS) {
+            log::info!("Shortened a message: {message}");
+            message.truncate(end);
+            message.push('…');
+        }
         self.popup = Some(Popup {
-            message: message.to_string(),
+            message,
             options: options.iter().map(|s| s.to_string()).collect(),
             kind,
         });
@@ -598,6 +746,7 @@ impl Controller {
     /// Restarts the conversation (keeps history).
     fn reset(&mut self) {
         self.pending_reply = None; // cancels any in-flight request
+        self.waiting_for_line = false;
         self.script.clear();
         self.actions.clear();
         self.line_index = 0;
@@ -679,4 +828,134 @@ impl Controller {
 
 fn now_unix() -> i64 {
     chrono::Utc::now().timestamp()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::history::JsonHistoryRepository;
+    use crate::secrets::testing::MemorySecrets;
+
+    /// Fails every request like an image model that is down. Reports each request body.
+    fn failing_server() -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/responses", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let _ = tx.send(String::from_utf8(body).unwrap());
+                let body = r#"{"error":{"message":"screening unavailable","code":503}}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 503 Down\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, rx)
+    }
+
+    fn controller(dir: &std::path::Path, endpoint: String) -> Controller {
+        let config_store = ConfigStore::with_secrets(
+            dir.join("config.json"),
+            Box::new(MemorySecrets::default()),
+            Box::new(MemorySecrets::default()),
+            Box::new(MemorySecrets::default()),
+        );
+        config_store.save(&Config {
+            api: ApiProvider::Custom,
+            custom_endpoint: endpoint,
+            disclaimer_shown: true,
+            check_updates_on_start: false,
+            music_enabled: false,
+            rpc_enable: false,
+            character: Character::Yuri,
+            ..Config::default()
+        });
+        let waker: Waker = Arc::new(|| {});
+        let services = Services {
+            config_store,
+            history: Box::new(JsonHistoryRepository::open(dir.join("history.json"))),
+            ai: AiClient::new(waker.clone()).unwrap(),
+            presence: PresenceService::new(),
+            updater: Updater::new(dir.join("updater.exe"), dir.to_path_buf()),
+            music: MusicPlayer::new(None, dir),
+            waker,
+        };
+        let mut controller = Controller::new(
+            services,
+            Area {
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1040,
+            },
+        );
+        controller.needs_awake = false; // No greeting: the tests start mid-conversation.
+        controller.script = vec![Line::new("\"So, that book...\"", "a", "1", "1")];
+        controller.actions = vec!["Tell me more".into()];
+        controller.phase = Phase::AwaitingInput;
+        controller
+    }
+
+    fn wait_for_reply(controller: &mut Controller) {
+        let start = Instant::now();
+        while controller.pending_reply.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(30), "no answer");
+            std::thread::sleep(Duration::from_millis(10));
+            controller.tick(0.01);
+        }
+    }
+
+    #[test]
+    fn an_ordinary_failure_gets_the_error_story() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, _requests) = failing_server();
+        let mut c = controller(dir.path(), url);
+        c.begin_think(Interaction::Click);
+        wait_for_reply(&mut c);
+        assert!(c.recovering_from_error);
+    }
+
+    #[test]
+    fn a_message_nobody_has_room_for_is_given_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = controller(dir.path(), String::new());
+        c.begin_think(Interaction::CustomMessage("Hi there".into()));
+        c.pending_reply = None;
+        c.on_reply(Err(AiError::Stalled));
+        assert_eq!((c.phase, c.script.len()), (Phase::AwaitingInput, 1));
+        assert_eq!(c.chat_input.text(), "Hi there");
+        assert!(c.services.history.entries(Character::Yuri).is_empty());
+        assert!(c.popup.is_some() && !c.recovering_from_error);
+
+        // The greeting too: a click tries again.
+        c.popup = None;
+        c.reset();
+        c.needs_awake = false;
+        c.begin_think(Interaction::WindowOpen);
+        c.pending_reply = None;
+        c.on_reply(Err(AiError::Stalled));
+        assert_eq!(c.phase, Phase::Idle);
+    }
 }

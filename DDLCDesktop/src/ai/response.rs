@@ -24,6 +24,28 @@ pub struct Reply {
     pub actions: Vec<String>,
     /// Condensed form stored in the chat history.
     pub history_entry: ChatEntry,
+    /// It broke off before its end.
+    pub cut_off: bool,
+}
+
+impl Reply {
+    /// Adds the rest of a reply that broke off.
+    pub fn continue_with(&mut self, rest: Reply) {
+        self.lines.extend(rest.lines);
+        self.style = rest.style;
+        self.actions = rest.actions;
+        self.cut_off = rest.cut_off;
+        if let (
+            ChatEntry::CharacterResponse { sayings, expression, pose, style, actions, .. },
+            ChatEntry::CharacterResponse {
+                sayings: more, expression: e, pose: p, style: s, actions: a, ..
+            },
+        ) = (&mut self.history_entry, rest.history_entry)
+        {
+            sayings.extend(more);
+            (*expression, *pose, *style, *actions) = (e, p, s, a);
+        }
+    }
 }
 
 /// Returns the API error message if the raw HTTP body is an error response.
@@ -32,21 +54,48 @@ pub fn api_error(body: &str) -> Option<String> {
         Ok(v) => v,
         Err(e) => return Some(format!("Invalid JSON response from the API: {e}")),
     };
-    match value.get("error") {
-        None | Some(Value::Null) => None,
-        Some(err) => Some(
-            err.get("message")
-                .and_then(Value::as_str)
-                .map(String::from)
-                .unwrap_or_else(|| err.to_string()),
-        ),
+    // Google wraps the error of a chat request in a list.
+    let err = match value.get(0).unwrap_or(&value).get("error") {
+        None | Some(Value::Null) => return None,
+        Some(err) => err,
+    };
+    let mut message = err
+        .get("message")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .unwrap_or_else(|| err.to_string());
+    // OpenRouter puts the real reason for "Provider returned error" (rate limit, outage,
+    // unsupported parameter) in the metadata; without it the message says nothing.
+    let meta = &err["metadata"];
+    let provider = meta["provider_name"].as_str();
+    let raw = match &meta["raw"] {
+        Value::String(s) => Some(s.clone()),
+        Value::Null => None,
+        other => Some(other.to_string()),
+    };
+    if provider.is_some() || raw.is_some() {
+        let raw: String = raw.unwrap_or_default().chars().take(200).collect();
+        message = format!("{message} ({}: {raw})", provider.unwrap_or("provider"));
+        if let Some(code) = err.get("code").filter(|c| !c.is_null()) {
+            message = format!("{message} [code {}]", code.to_string().trim_matches('"'));
+        }
     }
+    Some(message)
 }
 
-/// Extracts the model's text from a `v1/responses` body:
-/// `output[type == message].content[type == output_text].text`.
+/// Extracts the model's text from a `v1/responses` body
+/// (`output[type == message].content[type == output_text].text`) or a
+/// `v1/chat/completions` body (`choices[0].message.content`).
 pub fn output_text(body: &str) -> Option<String> {
     let value: Value = serde_json::from_str(body).ok()?;
+    if let Some(choice) = value.get("choices").and_then(|c| c.get(0)) {
+        return match &choice["message"]["content"] {
+            Value::String(s) => Some(s.clone()),
+            // Some servers send content as a list of parts.
+            Value::Array(parts) => Some(parts.iter().filter_map(|p| p["text"].as_str()).collect()),
+            _ => None,
+        };
+    }
     value
         .get("output")?
         .as_array()?
@@ -57,6 +106,35 @@ pub fn output_text(body: &str) -> Option<String> {
         .find(|c| c.get("type").and_then(Value::as_str) == Some("output_text"))
         .and_then(|c| c.get("text")?.as_str())
         .map(String::from)
+}
+
+/// Whether the reply was cut off by the token limit.
+pub fn truncated(body: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    value["status"] == "incomplete" || value["choices"][0]["finish_reason"] == "length"
+}
+
+/// The model that actually answered (it differs from the one asked for after a fallback).
+pub fn answered_by(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    value["model"].as_str().map(String::from)
+}
+
+/// Rescues a reply cut off mid-JSON: keeps every complete interaction and closes the
+/// JSON after the last one. Style and actions are lost; the sayings are what matter.
+fn salvage(text: &str, character: Character) -> Option<Reply> {
+    let start = text.find('{')?;
+    let text = &text[start..];
+    // Each `}` may end an interaction; try from the last one backwards.
+    text.rmatch_indices('}')
+        .take(64)
+        .find_map(|(end, _)| {
+            let candidate = format!("{}]}}", &text[..=end]);
+            parse_reply(&candidate, character).ok()
+        })
+        .filter(|reply| !reply.lines.is_empty())
 }
 
 /// Strips anything (e.g. markdown code fences) around the outermost JSON object.
@@ -79,6 +157,179 @@ fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
+/// Most characters one textbox page holds: measured with the Aller font, ~190 characters
+/// wrap to 3 lines, and a 4th line would run into the textbox buttons. The text scales
+/// with the window, so this holds at every size.
+pub const PAGE_CHARS: usize = 190;
+
+fn item_pose(item: &Value) -> &str {
+    str_field(item, "pose")
+        .or_else(|| str_field(item, "pose_left"))
+        .unwrap_or("neutral")
+}
+
+/// The screen lines for one interaction object: one per page of its saying.
+pub fn item_lines(item: &Value, character: Character) -> Vec<Line> {
+    let profile = character.profile();
+    let saying = str_field(item, "saying").unwrap_or_default();
+    let expression = str_field(item, "expression").unwrap_or_default();
+    let pose = item_pose(item);
+
+    // The prompt asks for a single "pose"; older prompts used per-arm names.
+    let (left, right) = profile.pose_codes(pose).unwrap_or_else(|| {
+        let side = |key| {
+            str_field(item, key)
+                .and_then(|p| profile.pose_codes(p))
+                .map(|(l, r)| if key == "pose_left" { l } else { r })
+                .unwrap_or(DEFAULT_POSE)
+        };
+        (side("pose_left"), side("pose_right"))
+    });
+    let new_x = int_field(item, "new_x");
+    let new_scale = int_field(item, "new_scale");
+
+    pages(saying, PAGE_CHARS)
+        .into_iter()
+        .enumerate()
+        .map(|(i, page)| Line {
+            saying: page,
+            expression: profile.expression_code(expression).to_string(),
+            pose_left: left.to_string(),
+            pose_right: right.to_string(),
+            // Move or resize once, on the first page.
+            new_x: (i == 0 && new_x != -1).then_some(new_x as i32),
+            new_scale: (i == 0 && new_scale != -1).then_some(new_scale as i32),
+            offer_discord: false,
+        })
+        .collect()
+}
+
+/// Splits `text` into pages of at most `max` characters, between sentences where it can
+/// and between words otherwise. Quoted speech stays quoted on every page.
+pub fn pages(text: &str, max: usize) -> Vec<String> {
+    if text.chars().count() <= max {
+        return vec![text.to_string()];
+    }
+    let quoted = text.len() >= 2 && text.starts_with('"') && text.ends_with('"');
+    let (inner, max) = if quoted {
+        (&text[1..text.len() - 1], max.saturating_sub(2).max(1))
+    } else {
+        (text, max)
+    };
+
+    // Words, each remembering whether a sentence ends with it.
+    let words: Vec<&str> = inner.split_whitespace().collect();
+    let len = |s: &str| s.chars().count();
+    let mut out: Vec<String> = Vec::new();
+    let mut page = String::new();
+    // Where the last sentence ended in `page` (byte index), to break there if it fits.
+    let mut sentence_end: Option<usize> = None;
+    for word in words {
+        // Repeats: the carried-over sentence plus this word may still not fit.
+        while !page.is_empty() && len(&page) + 1 + len(word) > max {
+            match sentence_end.filter(|&end| end < page.len()) {
+                // Carry the unfinished sentence over to the next page.
+                Some(end) => {
+                    let rest = page[end..].trim_start().to_string();
+                    page.truncate(end);
+                    out.push(std::mem::take(&mut page));
+                    page = rest;
+                }
+                None => out.push(std::mem::take(&mut page)),
+            }
+            sentence_end = None;
+        }
+        if !page.is_empty() {
+            page.push(' ');
+        }
+        page.push_str(word);
+        if word.ends_with(['.', '!', '?', '…']) || word.ends_with("...") {
+            sentence_end = Some(page.len());
+        }
+    }
+    if !page.is_empty() {
+        out.push(page);
+    }
+    if quoted {
+        out = out.into_iter().map(|p| format!("\"{p}\"")).collect();
+    }
+    out
+}
+
+/// Finds complete interaction objects in a reply that is still arriving, so each can be
+/// shown before the rest has been written. Feed it the whole text so far each time.
+#[derive(Debug, Default)]
+pub struct InteractionScanner {
+    /// Byte position up to which the text has been read; `None` until the array starts.
+    pos: Option<usize>,
+    depth: usize,
+    start: usize,
+    in_string: bool,
+    escape: bool,
+    done: bool,
+}
+
+impl InteractionScanner {
+    /// Interaction objects completed since the last call.
+    pub fn feed(&mut self, text: &str) -> Vec<Value> {
+        let mut found = Vec::new();
+        if self.done {
+            return found;
+        }
+        if self.pos.is_none() {
+            let Some(key) = text.find("\"interactions\"") else {
+                return found;
+            };
+            let Some(open) = text[key..].find('[') else {
+                return found;
+            };
+            self.pos = Some(key + open + 1);
+        }
+        let bytes = text.as_bytes();
+        let mut i = self.pos.unwrap_or(0);
+        // Quotes and braces are ASCII, so stepping through bytes is safe in UTF-8.
+        while i < bytes.len() {
+            let b = bytes[i];
+            if self.in_string {
+                if self.escape {
+                    self.escape = false;
+                } else if b == b'\\' {
+                    self.escape = true;
+                } else if b == b'"' {
+                    self.in_string = false;
+                }
+            } else {
+                match b {
+                    b'"' => self.in_string = true,
+                    b'{' => {
+                        if self.depth == 0 {
+                            self.start = i;
+                        }
+                        self.depth += 1;
+                    }
+                    b'}' if self.depth > 0 => {
+                        self.depth -= 1;
+                        if self.depth == 0
+                            && let Ok(item) = serde_json::from_str(&text[self.start..=i])
+                        {
+                            found.push(item);
+                        }
+                    }
+                    b']' if self.depth == 0 => {
+                        self.done = true;
+                        i += 1;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        self.pos = Some(i);
+        found
+    }
+}
+
 /// Parses the model's JSON into a [`Reply`]. Returns `Err` if the structure is unusable
 /// (in which case the request is retried).
 pub fn parse_reply(json_text: &str, character: Character) -> Result<Reply, AiError> {
@@ -91,53 +342,26 @@ pub fn parse_reply(json_text: &str, character: Character) -> Result<Reply, AiErr
         .and_then(Value::as_array)
         .ok_or(AiError::Unparseable)?;
 
-    let profile = character.profile();
     let mut lines = Vec::with_capacity(interactions.len());
     let mut sayings = Vec::new();
     let mut last_expression = "neutral".to_string();
     let mut last_pose = "neutral".to_string();
 
     for item in interactions {
-        let saying = str_field(item, "saying").unwrap_or_default().to_string();
+        let saying = str_field(item, "saying").unwrap_or_default();
         let expression = str_field(item, "expression").unwrap_or_default();
-        let pose = str_field(item, "pose")
-            .or_else(|| str_field(item, "pose_left"))
-            .unwrap_or("neutral");
-
-        // The prompt asks for a single "pose"; older prompts used per-arm names.
-        let (left, right) = profile.pose_codes(pose).unwrap_or_else(|| {
-            let side = |key| {
-                str_field(item, key)
-                    .and_then(|p| profile.pose_codes(p))
-                    .map(|(l, r)| if key == "pose_left" { l } else { r })
-                    .unwrap_or(DEFAULT_POSE)
-            };
-            (side("pose_left"), side("pose_right"))
-        });
-
-        let new_x = int_field(item, "new_x");
-        let new_scale = int_field(item, "new_scale");
-
         if !saying.is_empty() {
-            sayings.push(saying.clone());
+            // History keeps the whole saying; only the screen splits it into pages.
+            sayings.push(saying.to_string());
         }
+        lines.extend(item_lines(item, character));
         last_expression = if expression.is_empty() {
             "neutral"
         } else {
             expression
         }
         .to_string();
-        last_pose = pose.to_string();
-
-        lines.push(Line {
-            saying,
-            expression: profile.expression_code(expression).to_string(),
-            pose_left: left.to_string(),
-            pose_right: right.to_string(),
-            new_x: (new_x != -1).then_some(new_x as i32),
-            new_scale: (new_scale != -1).then_some(new_scale as i32),
-            offer_discord: false,
-        });
+        last_pose = item_pose(item).to_string();
     }
 
     let raw_style = str_field(&root, "style").unwrap_or("normal").to_string();
@@ -146,16 +370,9 @@ pub fn parse_reply(json_text: &str, character: Character) -> Result<Reply, AiErr
     } else {
         Style::Normal
     };
-    let actions: Vec<String> = root
-        .get("actions")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
+    let list = |key: &str| root.get(key).and_then(Value::as_array).into_iter().flatten();
+    let strings = |key| list(key).filter_map(Value::as_str).map(String::from).collect();
+    let actions: Vec<String> = strings("actions");
 
     Ok(Reply {
         lines,
@@ -169,6 +386,7 @@ pub fn parse_reply(json_text: &str, character: Character) -> Result<Reply, AiErr
             actions: actions.clone(),
         },
         actions,
+        cut_off: false,
     })
 }
 
@@ -182,10 +400,18 @@ pub fn interpret(body: &str, character: Character) -> Result<Option<Reply>, AiEr
     let Some(text) = output_text(body) else {
         return Ok(None);
     };
-    let Some(json) = extract_json(&text) else {
-        return Ok(None);
-    };
-    Ok(parse_reply(json, character).ok())
+    if let Some(reply) = extract_json(&text).and_then(|json| parse_reply(json, character).ok()) {
+        return Ok(Some(reply));
+    }
+    let mut salvaged = salvage(&text, character);
+    if let Some(reply) = &mut salvaged {
+        reply.cut_off = true;
+        log::warn!(
+            "The reply was incomplete (token limit hit: {}); kept its complete interactions",
+            truncated(body)
+        );
+    }
+    Ok(salvaged)
 }
 
 #[cfg(test)]
@@ -227,6 +453,101 @@ mod tests {
     fn api_errors_are_reported() {
         let err = interpret(r#"{"error":{"message":"No credits"}}"#, Character::Yuri);
         assert_eq!(err, Err(AiError::Api("No credits".into())));
+    }
+
+    #[test]
+    fn openrouter_error_details_are_kept() {
+        let body = json!({ "error": { "code": 429, "message": "Provider returned error",
+            "metadata": { "provider_name": "Chutes", "raw": "rate-limited upstream" } } });
+        assert_eq!(
+            api_error(&body.to_string()).unwrap(),
+            "Provider returned error (Chutes: rate-limited upstream) [code 429]"
+        );
+    }
+
+    #[test]
+    fn chat_completions_reply_is_read() {
+        let text = r#"{"interactions":[{"saying":"Hi","expression":"joyful","pose":"neutral"}]}"#;
+        let body = json!({ "model": "a/b", "choices": [{ "finish_reason": "stop",
+            "message": { "role": "assistant", "content": text } }] })
+        .to_string();
+        assert!(interpret(&body, Character::Monika).unwrap().is_some());
+        assert!(!truncated(&body));
+        assert_eq!(answered_by(&body).as_deref(), Some("a/b"));
+    }
+
+    #[test]
+    fn cut_off_reply_keeps_complete_interactions() {
+        let text = r#"{"interactions":[
+            {"saying":"One","expression":"joyful","pose":"neutral","new_x":-1,"new_scale":-1},
+            {"saying":"Two } brace","expression":"smile","pose":"neutral","new_x":-1,"new_scale":-1},
+            {"saying":"Thr"#;
+        let reply = interpret(&body(text), Character::Monika).unwrap().unwrap();
+        assert_eq!(reply.lines.len(), 2);
+        assert_eq!(reply.lines[1].saying, "Two } brace");
+        assert!(reply.cut_off);
+        let mut reply = reply;
+        let rest = r#"{"interactions":[{"saying":"Three","expression":"smile"}],"actions":["Wave"]}"#;
+        reply.continue_with(parse_reply(rest, Character::Monika).unwrap());
+        assert_eq!((reply.lines.len(), reply.cut_off), (3, false));
+        assert_eq!(reply.actions, ["Wave"]);
+        let ChatEntry::CharacterResponse { sayings, .. } = &reply.history_entry else { panic!() };
+        assert_eq!(sayings.len(), 3);
+        let cut = json!({ "status": "incomplete", "output": [] }).to_string();
+        assert!(truncated(&cut));
+    }
+
+    #[test]
+    fn long_sayings_become_pages() {
+        let short = "\"Hi there.\"";
+        assert_eq!(pages(short, 190), vec![short]);
+
+        let speech = format!("\"{}\"", ["One two three four.", "Five six seven eight!"].join(" "));
+        let split = pages(&speech, 25);
+        assert_eq!(split, vec!["\"One two three four.\"", "\"Five six seven eight!\""]);
+
+        // No sentence end in range: break between words; every page fits.
+        let long = "word ".repeat(100);
+        let split = pages(long.trim(), 30);
+        assert!(split.iter().all(|p| p.chars().count() <= 30));
+        assert_eq!(split.join(" "), long.trim());
+
+        // A carried-over sentence that still doesn't fit gets its own page.
+        let text = "Ab. cdefghij klmnop qrstuv wxyz";
+        for p in pages(text, 12) {
+            assert!(p.chars().count() <= 12, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn long_saying_keeps_one_history_entry_and_moves_once() {
+        let saying = format!("\"{}\"", "This is a fairly long sentence. ".repeat(12).trim());
+        let text = json!({ "interactions": [{ "saying": saying, "expression": "joyful",
+            "pose": "neutral", "new_x": 30, "new_scale": -1 }] })
+        .to_string();
+        let reply = interpret(&body(&text), Character::Monika).unwrap().unwrap();
+        assert!(reply.lines.len() > 1);
+        assert_eq!(reply.lines[0].new_x, Some(30));
+        assert!(reply.lines[1..].iter().all(|l| l.new_x.is_none()));
+        let ChatEntry::CharacterResponse { sayings, .. } = reply.history_entry else {
+            panic!()
+        };
+        assert_eq!(sayings, vec![saying]);
+    }
+
+    #[test]
+    fn scanner_yields_interactions_as_they_complete() {
+        let full = r#"```json
+{"interactions":[{"saying":"a } \" {","expression":"x"},{"saying":"b"}],"style":"normal"}"#;
+        let mut scanner = InteractionScanner::default();
+        let mut got = Vec::new();
+        // Feed it one character at a time, like a stream.
+        for end in 1..=full.len() {
+            got.extend(scanner.feed(&full[..end]));
+        }
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["saying"], "a } \" {");
+        assert_eq!(got[1]["saying"], "b");
     }
 
     #[test]

@@ -13,8 +13,8 @@ pub mod request;
 pub mod response;
 pub mod validate;
 
-pub use client::{AiClient, PendingReply};
-pub use request::{Endpoint, RequestContext};
+pub use client::{AiClient, Pending, PendingReply};
+pub use request::{Endpoint, RequestContext, routes, services};
 pub use response::Reply;
 pub use validate::{CheckOutcome, PendingCheck};
 
@@ -46,6 +46,7 @@ impl Interaction {
             Interaction::CustomMessage(text) => format!("{user}: \"{text}\""),
         }
     }
+
 }
 
 /// The description stored in history when the user closes the window.
@@ -60,8 +61,45 @@ pub enum AiError {
     Api(String),
     #[error("{0}")]
     Transport(String),
+    #[error("The model went silent instead of answering.")]
+    Stalled,
     #[error("{0}")]
     Config(String),
     #[error("The AI's response could not be understood. Try a different model.")]
     Unparseable,
+}
+
+impl AiError {
+    /// Too many requests for now, from this user or from everyone sharing the model.
+    pub fn is_rate_limit(&self) -> bool {
+        let AiError::Api(message) = self else {
+            return false;
+        };
+        message.contains("[code 429]") || message.contains("free-models-per-")
+    }
+
+    /// Google's free limit for today is used up.
+    pub fn is_spent_for_today(&self) -> bool {
+        matches!(self, AiError::Api(message) if message.contains("per day limit"))
+    }
+
+    /// It passes without the user changing a setting.
+    pub fn is_temporary(&self) -> bool {
+        self.is_busy()
+            || self.is_rate_limit()
+            || matches!(self, AiError::Transport(_))
+            || matches!(self, AiError::Api(m) if m.contains("exceeded your current quota"))
+    }
+
+    /// Nothing is wrong, the models just have no room at the moment: worth another try
+    /// soon. Not when the day's free requests are used up.
+    pub fn is_busy(&self) -> bool {
+        match self {
+            AiError::Stalled => true,
+            AiError::Api(message) => ["[code 429]", "[code 503]", "high demand", "Rate limit reached"]
+                .iter()
+                .any(|sign| message.contains(sign)),
+            _ => false,
+        }
+    }
 }

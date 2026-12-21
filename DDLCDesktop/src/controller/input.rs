@@ -6,9 +6,6 @@ use crate::config::{ApiProvider, Config};
 use crate::services;
 use crate::text_edit::{EditCommand, EditView, TextBuffer};
 
-/// Maximum characters in any text input.
-pub const INPUT_MAX_LENGTH: usize = 170;
-
 /// What a settings/setup text prompt is editing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputField {
@@ -21,6 +18,8 @@ pub enum InputField {
     TokenLimit,
     Endpoint,
     Preset,
+    GeminiKey,
+    GroqKey,
     UserName,
     Pronouns,
     Language,
@@ -38,6 +37,8 @@ impl InputField {
             InputField::TokenLimit => "Enter Token Limit (0 for infinite): ",
             InputField::Endpoint => "Enter endpoint URL: ",
             InputField::Preset => "Enter new behaviour preset: ",
+            InputField::GeminiKey => "Enter Gemini API key (empty to remove): ",
+            InputField::GroqKey => "Enter Groq API key (empty to remove): ",
             InputField::UserName => "Enter your name: ",
             InputField::Pronouns => "Enter your pronouns: ",
             InputField::Language => "Enter your language (does not affect UI): ",
@@ -54,6 +55,8 @@ impl InputField {
             InputField::TokenLimit => cfg.max_tokens.to_string(),
             InputField::Endpoint => cfg.custom_endpoint.clone(),
             InputField::Preset => cfg.behaviour_preset.clone(),
+            InputField::GeminiKey => cfg.gemini_key.clone(),
+            InputField::GroqKey => cfg.groq_key.clone(),
             InputField::UserName => cfg.user_name.clone(),
             InputField::Pronouns => cfg.pronouns.clone(),
             InputField::Language => cfg.language.clone(),
@@ -70,9 +73,9 @@ pub struct TextInput {
     restore_phase: Phase,
 }
 
-/// A new, empty buffer with the standard input limit.
+/// A new, empty buffer. No length limit: long text scrolls in the textbox.
 pub fn new_buffer() -> TextBuffer {
-    TextBuffer::with_limit(INPUT_MAX_LENGTH)
+    TextBuffer::default()
 }
 
 /// The text field currently being edited, for drawing.
@@ -244,6 +247,22 @@ impl Controller {
                     self.request_preset_change(value);
                 }
                 self.open_settings(SettingsPage::Character);
+            }
+
+            F::GeminiKey | F::GroqKey => {
+                self.open_settings(SettingsPage::BackupKeys);
+                let target = match field {
+                    F::GroqKey => CheckTarget::GroqKey,
+                    _ => CheckTarget::GeminiKey,
+                };
+                let key = value.trim().to_string();
+                if submitted && key != field.initial_value(&self.config) {
+                    if key.is_empty() {
+                        self.set_extra_key(target, key);
+                    } else {
+                        self.start_api_check(target, key);
+                    }
+                }
             }
 
             F::UserName | F::Pronouns | F::Language => {

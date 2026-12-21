@@ -16,6 +16,9 @@ pub enum CheckTarget {
     SetupKey,
     Key,
     Model,
+    /// The Gemini key.
+    GeminiKey,
+    GroqKey,
 }
 
 impl CheckTarget {
@@ -24,6 +27,8 @@ impl CheckTarget {
             CheckTarget::SetupKey => InputField::SetupApiKey,
             CheckTarget::Key => InputField::ApiKey,
             CheckTarget::Model => InputField::Model,
+            CheckTarget::GeminiKey => InputField::GeminiKey,
+            CheckTarget::GroqKey => InputField::GroqKey,
         }
     }
 
@@ -31,6 +36,8 @@ impl CheckTarget {
         match self {
             CheckTarget::SetupKey | CheckTarget::Key => "API key",
             CheckTarget::Model => "model",
+            CheckTarget::GeminiKey => "Gemini key",
+            CheckTarget::GroqKey => "Groq key",
         }
     }
 }
@@ -66,6 +73,18 @@ impl Controller {
                     .ai
                     .check_key(config.api, Endpoint::from_config(&config))
             }
+            CheckTarget::GeminiKey => {
+                config.gemini_key = value.clone();
+                self.services
+                    .ai
+                    .check_key(ApiProvider::Custom, Endpoint::gemini(&config))
+            }
+            CheckTarget::GroqKey => {
+                config.groq_key = value.clone();
+                self.services
+                    .ai
+                    .check_key(ApiProvider::Custom, Endpoint::groq(&config))
+            }
             CheckTarget::Model => {
                 // The first message of a conversation, as the app would really send it.
                 config.model = value.clone();
@@ -88,6 +107,29 @@ impl Controller {
             pending,
         });
         self.display_think_after(&format!("Checking the {}", target.noun()));
+    }
+
+    /// Looks up OpenRouter's daily count of free requests, for the API settings page.
+    pub(super) fn ask_free_quota(&mut self) {
+        if self.config.api == ApiProvider::OpenRouter && !self.config.api_key.is_empty() {
+            let endpoint = Endpoint::from_config(&self.config);
+            self.pending_quota = Some(self.services.ai.free_quota(endpoint));
+        }
+    }
+
+    pub(super) fn poll_free_quota(&mut self) {
+        let Some(quota) = self.pending_quota.as_ref().and_then(|p| p.poll()) else {
+            return;
+        };
+        self.pending_quota = None;
+        let changed = quota.is_some() && quota != self.free_quota;
+        if let (Some((used, limit)), true) = (quota, changed) {
+            log::info!("OpenRouter free requests used today: {used} of {limit}");
+            self.free_quota = quota;
+            if self.menu == Menu::Settings(SettingsPage::Api) && !self.is_checking_api() {
+                self.dialogue.say(&self.api_page_text());
+            }
+        }
     }
 
     /// Handles the result of the check once it's in.
@@ -155,6 +197,11 @@ impl Controller {
             }
             CheckTarget::Key => self.config.api_key = value,
             CheckTarget::Model => self.config.model = value,
+            CheckTarget::GeminiKey | CheckTarget::GroqKey => {
+                self.restore_after_check(target);
+                self.set_extra_key(target, value);
+                return;
+            }
         }
         self.save_config();
         self.restore_after_check(target);
@@ -169,7 +216,30 @@ impl Controller {
             self.dialogue.say("");
         } else if self.menu == Menu::Settings(SettingsPage::Api) {
             self.open_settings(SettingsPage::Api);
+        } else if self.menu == Menu::Settings(SettingsPage::BackupKeys) {
+            self.open_settings(SettingsPage::BackupKeys);
         }
+    }
+
+    /// Takes a Gemini or Groq key into use (empty: stops using one).
+    pub(super) fn set_extra_key(&mut self, target: CheckTarget, key: String) {
+        let store = &self.services.config_store;
+        let groq = target == CheckTarget::GroqKey;
+        let saved = if groq { store.save_groq_key(&key) } else { store.save_gemini_key(&key) };
+        let noun = target.noun();
+        if let Err(e) = saved {
+            log::warn!("Couldn't save the {noun}: {e:#}");
+            self.show_message(&format!("The {noun} couldn't be saved."));
+            return;
+        }
+        let message = if key.is_empty() {
+            format!("The {noun} was removed.")
+        } else {
+            format!("The {noun} was saved. It answers when the free models can't.")
+        };
+        *(if groq { &mut self.config.groq_key } else { &mut self.config.gemini_key }) = key;
+        self.open_settings(SettingsPage::BackupKeys);
+        self.show_message(&message);
     }
 
     /// A new key or model was entered in the API settings: check it before saving.

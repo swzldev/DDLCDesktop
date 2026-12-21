@@ -8,6 +8,7 @@
 use super::Controller;
 use super::input::InputField;
 use crate::character::Character;
+use crate::config::ApiProvider;
 use crate::config::{InputMode, MAX_SOUND_VOLUME};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +30,8 @@ pub enum SettingsPage {
     Api,
     Character,
     CharacterSwitch,
+    /// Keys of services that answer when OpenRouter's free models can't.
+    BackupKeys,
     User,
     Updates,
 }
@@ -254,6 +257,7 @@ impl Controller {
                         b.enabled = false;
                     }
                 }
+                buttons.push(button("Backup keys", A::Open(P::BackupKeys)));
                 buttons.push(back(P::Root));
                 buttons
             }
@@ -266,6 +270,11 @@ impl Controller {
                     A::ToggleWindowControl,
                 ),
                 back(P::Root),
+            ],
+            Menu::Settings(P::BackupKeys) => vec![
+                button("Gemini key", A::Edit(InputField::GeminiKey)),
+                button("Groq key", A::Edit(InputField::GroqKey)),
+                back(P::Api),
             ],
             Menu::Settings(P::CharacterSwitch) => Character::ALL
                 .into_iter()
@@ -327,6 +336,26 @@ impl Controller {
     }
 
     /// Opens a settings page and shows its description in the textbox.
+    pub(super) fn api_page_text(&self) -> String {
+        let cfg = &self.config;
+        let mut text = format!("API: {} | Model: {}\n", cfg.api.display_name(), cfg.model);
+        if cfg.api == ApiProvider::Custom {
+            let endpoint = if cfg.custom_endpoint.is_empty() {
+                "[Not set]"
+            } else {
+                &cfg.custom_endpoint
+            };
+            // A long address takes the room of the last line.
+            text.push_str(&format!("Endpoint: {endpoint}"));
+            return text;
+        }
+        if let (ApiProvider::OpenRouter, Some((used, limit))) = (cfg.api, self.free_quota) {
+            text.push_str(&format!("Free requests used today: {used} of {limit}\n"));
+        }
+        text.push_str("Choose an option...");
+        text
+    }
+
     pub(super) fn open_settings(&mut self, page: SettingsPage) {
         self.menu = Menu::Settings(page);
         self.dialogue.set_speed(100.0);
@@ -340,21 +369,18 @@ impl Controller {
             )),
             SettingsPage::Music => Some(self.music_page_text()),
             SettingsPage::Api => {
-                let mut text = format!("API: {} | Model: {}\n", cfg.api.display_name(), cfg.model);
-                if cfg.api == crate::config::ApiProvider::Custom {
-                    let endpoint = if cfg.custom_endpoint.is_empty() {
-                        "[Not set]"
-                    } else {
-                        &cfg.custom_endpoint
-                    };
-                    text.push_str(&format!("Endpoint: {endpoint}\n"));
-                }
-                text.push_str("Choose an option...");
+                let text = self.api_page_text();
+                self.ask_free_quota();
                 Some(text)
             }
             SettingsPage::Character => Some(format!(
                 "Current character: {}\nCurrent preset: {}\nChoose an option...",
                 cfg.character, cfg.behaviour_preset
+            )),
+            SettingsPage::BackupKeys => Some(format!(
+                "Asked when OpenRouter's free models are full. Gemini: {} | Groq: {}\nChoose an option...",
+                if cfg.gemini_key.is_empty() { "not set" } else { "set" },
+                if cfg.groq_key.is_empty() { "not set" } else { "set" },
             )),
             SettingsPage::CharacterSwitch => Some(format!(
                 "Select a new character...\nCurrent: {}",
