@@ -33,7 +33,7 @@ impl Controller {
                 self.play_script(story::firstrun_part2(&name));
             }
             4 => {
-                let center = self.stage.display_width / 8 * 6;
+                let center = self.stage.area.left + self.stage.area.width / 8 * 6;
                 self.stage.place_bottom(center, 750);
                 if let Err(e) = services::open_url(API_KEY_SITE) {
                     log::warn!("Failed to open browser: {e}");

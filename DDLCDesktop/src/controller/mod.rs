@@ -28,6 +28,7 @@ pub use menu::{ButtonAction, Menu, SettingsPage};
 pub use scene::{Look, Stage, Typewriter};
 
 use crate::ai::response::Style;
+use crate::platform::Area;
 use crate::ai::{AiClient, AiError, Endpoint, Interaction, PendingReply, Reply, RequestContext};
 use crate::character::Character;
 use crate::config::{Config, ConfigStore, InputMode};
@@ -152,7 +153,7 @@ fn auto_delay(speed: i32) -> f32 {
 }
 
 impl Controller {
-    pub fn new(services: Services, display_size: (i32, i32)) -> Self {
+    pub fn new(services: Services, area: Area) -> Self {
         let first_run = !services.config_store.exists();
         let config = services.config_store.load();
         let look = Look::new(config.character);
@@ -168,7 +169,7 @@ impl Controller {
             presence_start: now_unix(),
             look,
             dialogue: Typewriter::default(),
-            stage: Stage::new(display_size.0, display_size.1),
+            stage: Stage::new(area),
             popup: None,
             phase: Phase::Idle,
             menu: Menu::Main,
@@ -217,6 +218,11 @@ impl Controller {
     pub fn window_moved(&mut self, x: i32, y: i32) {
         self.stage.x = x;
         self.stage.y = y;
+    }
+
+    /// The shell reports the usable area of the monitor the window is on.
+    pub fn set_area(&mut self, area: Area) {
+        self.stage.set_area(area);
     }
 
     pub fn take_commands(&mut self) -> Vec<ShellCommand> {
@@ -457,35 +463,8 @@ impl Controller {
         self.look.pose_right = line.pose_right;
 
         if self.config.enable_window_controls {
-            self.apply_movement(line.new_x, line.new_scale);
+            self.stage.move_to(line.new_x, line.new_scale);
         }
-    }
-
-    /// Lets the AI move/resize the character. The window always stands on the screen bottom.
-    fn apply_movement(&mut self, new_x: Option<i32>, new_scale: Option<i32>) {
-        let stage = &mut self.stage;
-        let (sw, sh) = (stage.display_width, stage.display_height);
-
-        let mut x = match new_x {
-            None => stage.x,
-            Some(percent) => (percent.clamp(0, 100) as f32 / 100.0 * sw as f32) as i32,
-        };
-
-        if let Some(scale) = new_scale {
-            let min_h = (sh as f32 * 0.5) as i32;
-            let max_h = (sh as f32 * 0.95) as i32;
-            let t = (scale.clamp(1, 10) - 1) as f32 / 9.0;
-            stage.size = (min_h + (t * (max_h - min_h) as f32) as i32).max(1) as u32;
-        }
-
-        let size = stage.size as i32;
-        if x < 0 {
-            x = 0;
-        } else if x + size > sw {
-            x = sw - size;
-        }
-        stage.x = x;
-        stage.y = sh - size;
     }
 
     fn advance(&mut self) {

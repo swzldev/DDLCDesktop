@@ -1,6 +1,7 @@
 //! Presentation state owned by the controller: what the character looks like, what text
 //! is being "typed" into the textbox, and where the window is. Pure data, no rendering.
 
+use crate::platform::Area;
 use crate::ai::response::Style;
 use crate::character::Character;
 use crate::character::profile::{DEFAULT_EXPRESSION, DEFAULT_POSE};
@@ -145,46 +146,96 @@ pub struct Stage {
     pub x: i32,
     pub y: i32,
     pub size: u32,
-    /// Primary display size.
+    /// The usable area of the monitor she is on.
+    pub area: Area,
+    /// Width of the main display, which text outlines are scaled to.
     pub display_width: i32,
-    pub display_height: i32,
 }
 
 pub const DEFAULT_SIZE: u32 = 600;
 const DEFAULT_RIGHT_MARGIN: i32 = 100;
 
 impl Stage {
-    pub fn new(display_width: i32, display_height: i32) -> Self {
+    pub fn new(area: Area) -> Self {
         let mut stage = Self {
             x: 0,
             y: 0,
             size: DEFAULT_SIZE,
-            display_width,
-            display_height,
+            area,
+            display_width: area.width,
         };
         stage.reset();
         stage
     }
 
-    /// Default size, bottom-right of the screen.
-    pub fn reset(&mut self) {
-        self.size = DEFAULT_SIZE;
-        self.x = self.display_width - DEFAULT_SIZE as i32 - DEFAULT_RIGHT_MARGIN;
-        self.y = self.display_height - DEFAULT_SIZE as i32;
+    /// The largest size that isn't cut off at any side.
+    fn max_size(&self) -> i32 {
+        self.area.width.min(self.area.height).max(1)
     }
 
-    /// Given size, horizontally centred at `center_x`, standing on the bottom of the screen.
+    /// Default size, bottom-right of the screen.
+    pub fn reset(&mut self) {
+        let center = self.area.left + self.area.width
+            - DEFAULT_SIZE as i32 / 2
+            - DEFAULT_RIGHT_MARGIN;
+        self.place_bottom(center, DEFAULT_SIZE);
+    }
+
+    /// Given size, horizontally centred at `center_x`, standing on the bottom of the screen
+    /// (on the taskbar, which would cover her buttons).
     pub fn place_bottom(&mut self, center_x: i32, size: u32) {
-        // Never taller than the screen (the original could go off the top on small displays).
-        let size = size.min(self.display_height.max(1) as u32);
-        self.size = size;
-        self.x = center_x - size as i32 / 2;
-        self.y = self.display_height - size as i32;
+        let size = (size as i32).min(self.max_size());
+        self.size = size as u32;
+        self.stand_at(center_x - size / 2);
+    }
+
+    /// Stands on the bottom of the screen at `x`, fully inside it.
+    fn stand_at(&mut self, x: i32) {
+        let (area, size) = (self.area, self.size as i32);
+        self.x = x.min(area.left + area.width - size).max(area.left);
+        self.y = area.top + area.height - size;
     }
 
     /// Large and centred, used for scripted scenes.
     pub fn place_center_large(&mut self) {
-        self.place_bottom(self.display_width / 2, 1000);
+        self.place_bottom(self.area.left + self.area.width / 2, 1000);
+    }
+
+    /// Lets the AI move her to `x` (0-100, left to right) and resize her (1-10). With
+    /// neither she stays exactly where she is, which may be where the user put her.
+    pub fn move_to(&mut self, x: Option<i32>, scale: Option<i32>) {
+        if x.is_none() && scale.is_none() {
+            return;
+        }
+        if let Some(scale) = scale {
+            let max = (self.area.height as f32 * 0.95).min(self.max_size() as f32);
+            let min = (self.area.height as f32 * 0.5).min(max);
+            let t = (scale.clamp(1, 10) - 1) as f32 / 9.0;
+            self.size = (min + t * (max - min)).max(1.0) as u32;
+        }
+        let x = x.map_or(self.x, |percent| {
+            self.area.left + (percent.clamp(0, 100) as f32 / 100.0 * self.area.width as f32) as i32
+        });
+        self.stand_at(x);
+    }
+
+    /// The monitor she is on changed: another one, or its resolution or taskbar. Brings her
+    /// back if she no longer fits or ended up off the screen.
+    pub fn set_area(&mut self, area: Area) {
+        if self.area == area {
+            return;
+        }
+        self.area = area;
+        self.size = self.size.min(self.max_size() as u32);
+        const VISIBLE: i32 = 40;
+        let size = self.size as i32;
+        let off_screen = self.x + size < area.left + VISIBLE
+            || self.x > area.left + area.width - VISIBLE
+            || self.y + size < area.top + VISIBLE
+            || self.y > area.top + area.height - VISIBLE;
+        if off_screen {
+            self.stand_at(self.x);
+        }
     }
 }
 
@@ -233,7 +284,59 @@ mod tests {
 
     #[test]
     fn stage_defaults_bottom_right() {
-        let s = Stage::new(1920, 1080);
-        assert_eq!((s.x, s.y, s.size), (1220, 480, 600));
+        let s = Stage::new(MAIN);
+        // On top of the taskbar.
+        assert_eq!((s.x, s.y, s.size), (1220, 440, 600));
+    }
+
+    const MAIN: Area = Area {
+        left: 0,
+        top: 0,
+        width: 1920,
+        height: 1040,
+    };
+
+    /// Whether the whole window is inside the monitor's area.
+    fn fits(s: &Stage) -> bool {
+        let (a, size) = (s.area, s.size as i32);
+        s.x >= a.left
+            && s.x + size <= a.left + a.width
+            && s.y >= a.top
+            && s.y + size <= a.top + a.height
+    }
+
+    #[test]
+    fn she_is_never_cut_off() {
+        let portrait = Area {
+            left: 3440,
+            top: -266,
+            width: 1200,
+            height: 1872,
+        };
+        for area in [MAIN, portrait] {
+            let mut s = Stage::new(area);
+            assert!(fits(&s));
+            for x in [0, 50, 100] {
+                for scale in [None, Some(1), Some(10)] {
+                    s.move_to(Some(x), scale);
+                    assert!(fits(&s), "{s:?}");
+                }
+            }
+            s.place_center_large();
+            assert!(fits(&s));
+        }
+    }
+
+    #[test]
+    fn she_stays_where_the_user_put_her() {
+        let mut s = Stage::new(MAIN);
+        (s.x, s.y) = (300, 100);
+        s.move_to(None, None);
+        assert_eq!((s.x, s.y), (300, 100));
+
+        // Her monitor is unplugged: back onto the one that is left.
+        (s.x, s.y) = (4000, 200);
+        s.set_area(Area { width: 1600, ..MAIN });
+        assert!(fits(&s));
     }
 }

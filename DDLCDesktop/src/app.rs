@@ -19,7 +19,7 @@ use crate::controller::{Controller, Services, ShellCommand};
 use crate::history::JsonHistoryRepository;
 use crate::keys::{self, KeyAction, KeyPress};
 use crate::paths::AppPaths;
-use crate::platform::{self, Geometry, Presenter};
+use crate::platform::{self, Area, Geometry, Presenter};
 use crate::render::{Frame, PixelRect, Renderer};
 use crate::services::music::MusicPlayer;
 use crate::services::presence::PresenceService;
@@ -45,15 +45,24 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_TICK: f32 = 0.05;
 /// Pixels the cursor must move with the button held before a click becomes a drag.
 const DRAG_THRESHOLD: f64 = 4.0;
-const FALLBACK_DISPLAY: (i32, i32) = (1920, 1080);
-/// How many times in a row to put the window back to its size after something else
-/// changed it.
-const MAX_RESIZE_FIXES: u8 = 3;
+const FALLBACK_DISPLAY: Area = Area {
+    left: 0,
+    top: 0,
+    width: 1920,
+    height: 1080,
+};
+/// How often at most to put the window back to its size after something else changed it.
+const RESIZE_FIX_INTERVAL: Duration = Duration::from_millis(250);
 /// How often to check for the end of a music track while nothing else is happening.
 const MUSIC_POLL: Duration = Duration::from_millis(500);
 
-/// Runs the app. `notice` is shown in a popup once the window is up.
-pub fn run(paths: AppPaths, notice: Option<&'static str>) -> Result<()> {
+/// Runs the app. `notice` is shown in a popup once the window is up. `wait_for_show`
+/// returns each time another copy was started and wants this one to show itself.
+pub fn run(
+    paths: AppPaths,
+    notice: Option<&'static str>,
+    wait_for_show: Box<dyn Fn() + Send>,
+) -> Result<()> {
     paths.verify_assets()?;
     // While an unfinished update is still there, manifest.json is the updater's to fix.
     if !crate::services::updater::update_interrupted(paths.root()) {
@@ -63,6 +72,15 @@ pub fn run(paths: AppPaths, notice: Option<&'static str>) -> Result<()> {
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .context("failed to create the event loop")?;
+    let proxy = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        loop {
+            wait_for_show();
+            if proxy.send_event(AppEvent::ShowWindow).is_err() {
+                return;
+            }
+        }
+    });
     let mut app = App {
         paths,
         notice,
@@ -122,8 +140,9 @@ struct Running {
     hits: HitMap,
     last_frame: Option<Frame>,
     applied_geometry: Option<Geometry>,
-    /// Times in a row the window was put back to its size (see `window_resized`).
-    resize_fixes: u8,
+    /// Something else changed the window's size, and when that was last put right.
+    wrong_size: bool,
+    last_resize_fix: Option<Instant>,
     visible: bool,
     last_tick: Instant,
     /// Whether the loop has been sleeping until the next event (nothing animating). That
@@ -197,7 +216,8 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                 }
             },
-            WindowEvent::Moved(position) => {
+            // A minimised window is parked far off the screen.
+            WindowEvent::Moved(position) if position.x > -32000 => {
                 app.controller.window_moved(position.x, position.y);
                 // Only the position is known to be applied: keep whatever size was.
                 app.applied_geometry = app.applied_geometry.map(|g| Geometry {
@@ -206,7 +226,6 @@ impl ApplicationHandler<AppEvent> for App {
                     ..g
                 });
             }
-            WindowEvent::Resized(size) => app.window_resized(size),
             WindowEvent::ModifiersChanged(modifiers) => app.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 let base = event.key_without_modifiers();
@@ -249,7 +268,9 @@ impl ApplicationHandler<AppEvent> for App {
         let Some(app) = &mut self.running else { return };
         app.update(event_loop);
         app.idle = !app.controller.is_animating();
-        if app.idle && app.controller.is_music_playing() {
+        if app.idle && app.visible && app.wrong_size {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + RESIZE_FIX_INTERVAL));
+        } else if app.idle && app.controller.is_music_playing() {
             // Wake now and then to start the next track when this one ends.
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + MUSIC_POLL));
         } else if app.idle {
@@ -266,9 +287,16 @@ impl Running {
         proxy: EventLoopProxy<AppEvent>,
         event_loop: &ActiveEventLoop,
     ) -> Result<Self> {
-        let display = event_loop
-            .primary_monitor()
-            .map(|m| (m.size().width as i32, m.size().height as i32))
+        let display = platform::work_area(None)
+            .or_else(|| {
+                let size = event_loop.primary_monitor()?.size();
+                Some(Area {
+                    left: 0,
+                    top: 0,
+                    width: size.width as i32,
+                    height: size.height as i32,
+                })
+            })
             .unwrap_or(FALLBACK_DISPLAY);
 
         let sprites = SpriteResolver::new(paths.images(), paths.gui());
@@ -332,7 +360,8 @@ impl Running {
             hits: HitMap::default(),
             last_frame: None,
             applied_geometry: None,
-            resize_fixes: 0,
+            wrong_size: false,
+            last_resize_fix: None,
             visible: true,
             last_tick: Instant::now(),
             idle: false,
@@ -362,6 +391,10 @@ impl Running {
             }
         }
         if self.visible {
+            if let Some(area) = platform::work_area(Some(&self.window)) {
+                self.controller.set_area(area);
+            }
+            self.check_window_size();
             self.redraw();
         }
         self.sync_ime();
@@ -456,29 +489,29 @@ impl Running {
         }
     }
 
-    /// Something other than us resized the window (Windows DPI handling when it changes
-    /// monitor or scale, for one). The frame is drawn for the stage's size, so a window of
-    /// any other size cuts the character off: present again at the stage's size.
-    fn window_resized(&mut self, size: PhysicalSize<u32>) {
+    /// Something other than us may have resized the window (Windows DPI handling when it
+    /// changes monitor or scale, for one). The frame is drawn for the stage's size, so a
+    /// window of any other size cuts the character off: present again at the stage's size.
+    fn check_window_size(&mut self) {
+        let size = self.window.inner_size();
         let wanted = self.controller.stage().size;
-        // Zero while minimised; nothing to fix there.
-        if size.width == 0 || size.height == 0 || (size.width == wanted && size.height == wanted) {
-            self.resize_fixes = 0;
-            return;
+        // Until the stage's size has been presented there is nothing to compare. Zero while
+        // minimised; nothing to fix there.
+        let presented = self.applied_geometry.is_some_and(|g| g.size == wanted);
+        self.wrong_size = presented
+            && size.width != 0
+            && size.height != 0
+            && (size.width, size.height) != (wanted, wanted);
+        let recent = |at: Instant| at.elapsed() < RESIZE_FIX_INTERVAL;
+        if self.wrong_size && !self.last_resize_fix.is_some_and(recent) {
+            log::info!(
+                "Window was resized to {}x{}, expected {wanted}x{wanted}; resizing it back",
+                size.width,
+                size.height
+            );
+            self.last_resize_fix = Some(Instant::now());
+            self.applied_geometry = None;
         }
-        // Give up if the system keeps refusing the size, instead of fighting it forever.
-        if self.resize_fixes >= MAX_RESIZE_FIXES {
-            return;
-        }
-        self.resize_fixes += 1;
-        log::info!(
-            "Window was resized to {}x{}, expected {wanted}x{wanted}; resizing it back",
-            size.width,
-            size.height
-        );
-        self.applied_geometry = None;
-        self.last_frame = None;
-        self.window.request_redraw();
     }
 
     /// Builds the frame and presents it if anything changed.
@@ -506,10 +539,16 @@ impl Running {
         }
 
         let pixels = self.renderer.render(&frame);
-        self.presenter
-            .present(pixels, move_window.then_some(geometry));
-        self.applied_geometry = Some(geometry);
-        self.last_frame = Some(frame);
+        // Otherwise try again at the next frame.
+        if self
+            .presenter
+            .present(pixels, move_window.then_some(geometry))
+        {
+            self.applied_geometry = Some(geometry);
+            self.last_frame = Some(frame);
+        } else {
+            self.wrong_size = true; // Keeps the loop awake for that.
+        }
     }
 }
 

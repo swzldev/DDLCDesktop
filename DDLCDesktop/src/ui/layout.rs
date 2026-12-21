@@ -49,6 +49,9 @@ pub mod metrics {
     pub const POPUP_X: f32 = 0.5 - POPUP_W / 2.0;
     pub const POPUP_Y: f32 = 0.5 - POPUP_H / 2.0;
     pub const POPUP_MESSAGE_FONT: f32 = 3.0;
+    pub const POPUP_MESSAGE_MIN_FONT: f32 = 1.8;
+    /// From the top of the message to the options below it.
+    pub const POPUP_MESSAGE_MAX_H: f32 = 0.12;
     pub const POPUP_MESSAGE_CENTER: (f32, f32) = (0.5, 0.51);
     pub const POPUP_MESSAGE_SIZE: (f32, f32) = (POPUP_W - 0.05, 0.2);
     pub const POPUP_OPTION_FONT: f32 = 3.5;
@@ -177,9 +180,73 @@ pub fn choice_column(heights: &[f32], width: f32) -> Vec<LabelBox> {
         .collect()
 }
 
+/// Marks cut-off text at either end of a scrolled text field.
+pub const ELLIPSIS: &str = "…";
+
+/// The part of a long edited `text` to show so it fits the textbox: `start..end` (byte
+/// offsets at word boundaries) around the caret. `fits` says whether a candidate (with
+/// its ellipses) fits. Without the caret near the end, the end is cut too.
+pub fn visible_window(text: &str, caret: usize, mut fits: impl FnMut(&str) -> bool) -> (usize, usize) {
+    if fits(text) {
+        return (0, text.len());
+    }
+    let shown = |start: usize, end: usize| {
+        let lead = if start > 0 { ELLIPSIS } else { "" };
+        let tail = if end < text.len() { ELLIPSIS } else { "" };
+        format!("{lead}{}{tail}", &text[start..end])
+    };
+    // Word starts, and word ends (plus the text's end).
+    let mut starts = vec![0];
+    let mut ends = Vec::new();
+    let mut prev_space = false;
+    for (i, c) in text.char_indices() {
+        let space = c.is_whitespace();
+        if prev_space && !space {
+            starts.push(i);
+        }
+        if space && !prev_space {
+            ends.push(i);
+        }
+        prev_space = space;
+    }
+    ends.push(text.len());
+
+    // Fewer words fit more easily, so both searches are binary: the earliest start that
+    // fits with the rest of the text...
+    let first_fit = starts.partition_point(|&s| !fits(&shown(s, text.len())));
+    if let Some(&start) = starts.get(first_fit).filter(|&&s| s <= caret) {
+        return (start, text.len());
+    }
+    // ...or, with the caret further back, its word first and as much after it as fits.
+    let start = starts[starts.partition_point(|&s| s <= caret).saturating_sub(1)];
+    let from = ends.partition_point(|&e| e < caret.max(start));
+    let fitting = ends[from..].partition_point(|&e| fits(&shown(start, e)));
+    let end = ends[from + fitting.saturating_sub(1)].max(caret);
+    (start, end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_input_scrolls_to_the_caret() {
+        let text = "aa bb cc dd ee ff gg";
+        let fits = |s: &str| s.chars().count() <= 9;
+        // Short enough: everything.
+        assert_eq!(visible_window("aa bb", 5, fits), (0, 5));
+        // Caret at the end: the tail that fits.
+        let (start, end) = visible_window(text, text.len(), fits);
+        assert_eq!(&text[start..end], "ee ff gg"); // "…ee ff gg" is exactly 9
+        // Caret at the start: the head that fits, end cut.
+        let (start, end) = visible_window(text, 0, fits);
+        assert_eq!(&text[start..end], "aa bb cc"); // "aa bb cc…"
+        // Caret in the middle stays visible.
+        let caret = text.find("dd").unwrap();
+        let (start, end) = visible_window(text, caret, fits);
+        assert!(start <= caret && caret <= end, "{start}..{end}");
+        assert_eq!(&text[start..end], "dd ee");
+    }
 
     #[test]
     fn popup_option_hit_covers_the_whole_label() {

@@ -216,16 +216,28 @@ pub fn build_frame(controller: &Controller, ctx: FrameContext<'_>) -> (Frame, Hi
         })
     };
     if let Some(field) = controller.edit_field() {
-        let shift =
-            |r: std::ops::Range<usize>| r.start + field.prefix.len()..r.end + field.prefix.len();
+        let view = &field.view;
+        // Long input scrolls: show the 3 lines around the caret that fit above the
+        // textbox buttons, with "…" where text is hidden.
+        let px = font_px(size, DIALOGUE_FONT);
+        let width = DIALOGUE_SIZE.0 * size as f32;
+        let max_height = ctx.text.measure("Ag", px).1 * 3.0 + 1.0;
+        let (start, end) = layout::visible_window(&view.text, view.caret, |shown| {
+            let text = format!("{}{shown}", field.prefix);
+            ctx.text.measure_wrapped(&text, px, Some(width)).1 <= max_height
+        });
+        let lead = if start > 0 { layout::ELLIPSIS } else { "" };
+        let tail = if end < view.text.len() { layout::ELLIPSIS } else { "" };
+        let base = field.prefix.len() + lead.len();
+        let at = |offset: usize| base + offset.clamp(start, end) - start;
         // no caret while a popup has the keyboard
         let marks = controller.is_editing().then(|| TextMarks {
-            caret: field.prefix.len() + field.view.caret,
-            selection: field.view.selection.clone().map(shift),
-            underline: field.view.composition.clone().map(shift),
+            caret: at(view.caret),
+            selection: view.selection.clone().map(|r| at(r.start)..at(r.end)),
+            underline: view.composition.clone().map(|r| at(r.start)..at(r.end)),
         });
         overlay.push(dialogue_item(
-            format!("{}{}", field.prefix, field.view.text),
+            format!("{}{lead}{}{tail}", field.prefix, &view.text[start..end]),
             marks,
         ));
     } else {
@@ -283,11 +295,20 @@ pub fn build_frame(controller: &Controller, ctx: FrameContext<'_>) -> (Frame, Hi
                 h: POPUP_H,
             },
         )));
+        // Longer messages get smaller, or they would run into the options.
+        let mut font_size = POPUP_MESSAGE_FONT;
+        let width = POPUP_MESSAGE_SIZE.0 * size as f32;
+        while font_size > POPUP_MESSAGE_MIN_FONT
+            && ctx.text.measure_wrapped(&popup.message, font_px(size, font_size), Some(width)).1
+                > POPUP_MESSAGE_MAX_H * size as f32
+        {
+            font_size -= 0.1;
+        }
         overlay.push(DrawItem::Text(TextItem {
             text: popup.message.clone(),
             center: POPUP_MESSAGE_CENTER,
             size: POPUP_MESSAGE_SIZE,
-            font_size: POPUP_MESSAGE_FONT,
+            font_size,
             align: Align::Center,
             color: Rgba::BLACK,
             outline: None,
@@ -318,3 +339,4 @@ pub fn build_frame(controller: &Controller, ctx: FrameContext<'_>) -> (Frame, Hi
         hits,
     )
 }
+
