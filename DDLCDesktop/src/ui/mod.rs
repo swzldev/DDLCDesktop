@@ -4,7 +4,7 @@
 pub mod layout;
 mod sprites;
 
-use crate::controller::{ButtonAction, Controller};
+use crate::controller::{ButtonAction, Controller, Look};
 use crate::render::TextEngine;
 use crate::render::{
     Align, DrawItem, Frame, Placement, Rgba, SpriteItem, TextItem, TextMarks, font_px,
@@ -37,6 +37,8 @@ pub enum Hit {
     /// Option `n` (0-based) of the open choice menu.
     Choice(usize),
     PopupOption(usize),
+    /// An arrow of a button row that scrolls: one button to the left (-1) or right (1).
+    ScrollButtons(isize),
 }
 
 /// Clickable regions of the last built frame.
@@ -60,6 +62,9 @@ pub struct FrameContext<'a> {
     pub sprites: &'a mut SpriteResolver,
     /// Cursor position in normalised window coordinates, if over the window.
     pub cursor: Option<(f32, f32)>,
+    /// The first textbox button shown when there are too many for the window. Corrected here
+    /// if it is too high.
+    pub first_button: &'a mut usize,
 }
 
 /// Measures labels and converts the result to normalised units.
@@ -150,32 +155,62 @@ pub fn build_frame(controller: &Controller, ctx: FrameContext<'_>) -> (Frame, Hi
     let mut hits = HitMap::default();
 
     // character (dimmed behind an open choice menu or popup) + textbox
-    let character = ctx.sprites.character(controller.look());
     let brightness = if controller.choices().is_some() || popup.is_some() {
         DIMMED_CHARACTER_BRIGHTNESS
     } else {
         1.0
     };
-    let base = vec![
+    let mut person = |look: &Look, x: f32, brightness: f32| {
         // One image, like the game's sprites: both body halves and the head, stacked at
         // full size, then scaled.
-        SpriteItem::new(character.body_left, Placement::FitWidth { x: 0.0, y: 0.0 })
-            .with_layers(vec![character.body_right, character.head])
-            .with_brightness(brightness),
-        SpriteItem::new(
-            ctx.sprites.textbox(),
-            Placement::FitWidth {
-                x: 0.0,
-                y: TEXTBOX_Y,
-            },
-        ),
-    ];
+        let sprites = ctx.sprites.character(look);
+        SpriteItem::new(sprites.body_left, Placement::FitWidth { x, y: 0.0 })
+            .with_layers(vec![sprites.body_right, sprites.head])
+            .with_brightness(brightness)
+    };
+    let mut base = match controller.visitor() {
+        None => vec![person(controller.look(), 0.0, brightness)],
+        // Side by side, with the one who listens a little darker and behind the other.
+        Some((visitor, visitor_speaks)) => {
+            let light = |speaks: bool| if speaks { brightness } else { brightness * LISTENER_BRIGHTNESS };
+            let host = person(controller.look(), -VISIT_OFFSET, light(!visitor_speaks));
+            let guest = person(visitor, VISIT_OFFSET, light(visitor_speaks));
+            if visitor_speaks { vec![host, guest] } else { vec![guest, host] }
+        }
+    };
+    base.push(SpriteItem::new(
+        ctx.sprites.textbox(),
+        Placement::FitWidth {
+            x: 0.0,
+            y: TEXTBOX_Y,
+        },
+    ));
 
     // textbox buttons
     let buttons = controller.buttons();
     let labels: Vec<String> = buttons.iter().map(|b| b.label.clone()).collect();
-    let boxes = layout::button_row(&measure(ctx.text, &labels, BUTTON_FONT, size));
-    for (button, b) in buttons.iter().zip(&boxes) {
+    let sizes = measure(ctx.text, &labels, BUTTON_FONT, size);
+    let shown = layout::visible_buttons(&sizes, ctx.first_button);
+    if shown.len() < buttons.len() {
+        let arrows = [("<", -1, shown.start > 0), (">", 1, shown.end < buttons.len())];
+        for (label, step, enabled) in arrows {
+            let b = layout::scroll_arrow(
+                measure(ctx.text, &[label.to_string()], BUTTON_FONT, size)[0],
+                step > 0,
+            );
+            let color = match (enabled, popup.is_none() && hover(&b)) {
+                (false, _) => colors::BUTTON_DISABLED,
+                (true, true) => colors::BUTTON_HOVER,
+                (true, false) => colors::BUTTON,
+            };
+            overlay.push(DrawItem::Text(text_item(label, &b, BUTTON_FONT, color)));
+            if popup.is_none() {
+                hits.regions.push((b.hit, Hit::ScrollButtons(step)));
+            }
+        }
+    }
+    let boxes = layout::button_row(&sizes[shown.clone()]);
+    for (button, b) in buttons[shown].iter().zip(&boxes) {
         // buttons don't react while a popup is open
         let hovered = popup.is_none() && hover(b);
         let color = if !button.enabled {

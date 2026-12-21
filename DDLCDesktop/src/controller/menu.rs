@@ -66,6 +66,8 @@ pub enum ButtonAction {
     ToggleWindowControl,
     StartPoem,
     ForgetMemories,
+    /// No first messages or visitors.
+    ToggleQuiet,
     ToggleCheckUpdatesOnStart,
     TogglePrereleases,
     CheckForUpdatesNow,
@@ -150,6 +152,7 @@ impl Controller {
                     button("Close", A::Close),
                     toggle("Auto: ", self.auto_mode, A::ToggleAuto),
                     button("Reset", A::Reset),
+                    toggle("Quiet: ", cfg.quiet_mode, A::ToggleQuiet),
                     input_mode,
                     button("Music", A::Open(P::Music)),
                     button("Settings", A::Open(P::Root)),

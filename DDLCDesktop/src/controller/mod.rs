@@ -65,6 +65,8 @@ pub enum Phase {
 pub enum ShellCommand {
     Quit,
     HideWindow,
+    /// Without taking the keyboard from whatever the user is doing.
+    ShowWindow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,8 +138,20 @@ pub struct Controller {
     /// What the character is answering and the script before it: if no model has room, the
     /// conversation goes back to that instead of resetting.
     interrupted_turn: Option<(Interaction, Vec<Line>)>,
+    /// Her last line was still on screen when that turn began.
+    interrupted_line: bool,
+    /// The club member visiting her at the moment.
+    visitor: Option<Look>,
+    /// When she next starts talking on her own, and how often in a row she did so without
+    /// an answer.
+    reach_out_at: std::time::Instant,
+    unanswered: u32,
     /// Words picked so far while the poem game is on.
     poem: Option<Vec<String>>,
+    /// When a conversation turn last started, or the window came back.
+    last_activity: std::time::Instant,
+    /// Whether the window is on screen (not hidden to the tray).
+    window_visible: bool,
     auto_mode: bool,
     auto_timer: f32,
     input_mode_switchable: bool,
@@ -158,6 +172,18 @@ pub struct Controller {
 /// Streamed lines buffered before the character starts talking: a little more waiting at
 /// the start, so the model stays ahead of the reader and the lines then flow unbroken.
 const START_AFTER_LINES: usize = 2;
+
+/// She doesn't speak up on her own this soon after anything was said.
+const PAUSE_BEFORE_REACHING_OUT: std::time::Duration = std::time::Duration::from_secs(180);
+/// One in this many times she speaks up, somebody visits instead.
+const VISIT_CHANCE: u64 = 4;
+
+/// How long until she speaks up on her own: 20 to 60 minutes, doubled each time she got no
+/// answer (up to 8 times as long).
+fn reach_out_delay(unanswered: u32) -> std::time::Duration {
+    let minutes = (20 + crate::util::random_below(41)) << unanswered.min(3);
+    std::time::Duration::from_secs(minutes * 60)
+}
 
 /// Seconds between lines in auto mode, by speed setting (1-5).
 fn auto_delay(speed: i32) -> f32 {
@@ -199,7 +225,13 @@ impl Controller {
             recovering_from_error: false,
             waiting_for_line: false,
             interrupted_turn: None,
+            interrupted_line: false,
+            visitor: None,
+            reach_out_at: std::time::Instant::now() + reach_out_delay(0),
+            unanswered: 0,
             poem: None,
+            last_activity: std::time::Instant::now(),
+            window_visible: true,
             auto_mode: false,
             auto_timer: 0.0,
             input_mode_switchable: false,
@@ -223,6 +255,13 @@ impl Controller {
 
     pub fn look(&self) -> &Look {
         &self.look
+    }
+
+    /// The visiting club member, and whether it is them talking.
+    pub fn visitor(&self) -> Option<(&Look, bool)> {
+        let line = self.script.get(self.line_index);
+        let speaks = line.is_some_and(|line| line.speaker.is_some());
+        self.visitor.as_ref().map(|look| (look, speaks))
     }
 
     pub fn dialogue(&self) -> &Typewriter {
@@ -354,6 +393,7 @@ impl Controller {
         }
 
         self.poll_reply();
+        self.maybe_reach_out();
         match self.phase {
             Phase::Talking if self.auto_mode && !self.dialogue.is_typing() => {
                 self.auto_timer += dt;
@@ -399,10 +439,17 @@ impl Controller {
     fn begin_think(&mut self, interaction: Interaction) {
         self.input_mode_switchable = false;
         self.choice = None;
+        self.interrupted_line = self.phase == Phase::Talking;
         self.display_think();
         self.phase = Phase::Thinking;
         // Streamed lines collect here until there are enough to start talking.
         let interrupted = std::mem::take(&mut self.script);
+        let visitor = interaction.visitor();
+        self.visitor = None;
+        if !interaction.unprompted() {
+            self.unanswered = 0;
+        }
+        self.reach_out_at = std::time::Instant::now() + reach_out_delay(self.unanswered);
         self.interrupted_turn = Some((interaction.clone(), interrupted));
         self.waiting_for_line = false;
 
@@ -410,9 +457,11 @@ impl Controller {
         let action = interaction.describe(self.config.display_user_name(), character);
         let current = ChatEntry::user_action(action);
 
+        self.last_activity = std::time::Instant::now();
         let history = self.services.history.entries(character);
         let routes = crate::ai::routes(
             &self.config,
+            visitor,
             self.services.memory.facts(character),
             history,
             &current,
@@ -436,8 +485,67 @@ impl Controller {
                 Phase::Idle | Phase::AwaitingChoice => true,
                 // Not while the user is typing something.
                 Phase::AwaitingInput => self.chat_input.text().is_empty(),
+                // Her last line is still on screen, or she was closed while talking.
+                Phase::Talking => {
+                    let said = self.line_index + 1 >= self.script.len() && !self.dialogue.is_typing();
+                    self.pending_reply.is_none()
+                        && !self.recovering_from_error
+                        && !self.in_disclaimer
+                        && (said || !self.window_visible)
+                }
                 _ => false,
             }
+    }
+
+    /// Whether she may do something on her own, so the app must wake now and then even with
+    /// nothing on screen moving.
+    pub fn may_speak_up(&self) -> bool {
+        !self.config.quiet_mode
+    }
+
+    /// Starts talking, or has a visitor, after a while without the user saying anything.
+    fn maybe_reach_out(&mut self) {
+        if !self.may_speak_up()
+            || std::time::Instant::now() < self.reach_out_at
+            || self.last_activity.elapsed() < PAUSE_BEFORE_REACHING_OUT
+            || !self.can_start_turn()
+            || !user_is_free()
+        {
+            return;
+        }
+        self.unanswered += 1;
+        let visit = crate::util::random_below(VISIT_CHANCE) == 0;
+        let interaction = if visit { self.random_visit() } else { Interaction::ReachOut };
+        log::info!("Speaking up: {interaction:?}");
+        self.begin_think(interaction);
+    }
+
+    fn random_visit(&self) -> Interaction {
+        let others = Character::ALL.into_iter().filter(|c| *c != self.config.character);
+        let others: Vec<Character> = others.collect();
+        Interaction::Visit(others[crate::util::random_below(others.len() as u64) as usize])
+    }
+
+    /// Brings the window back once she has something to say on her own.
+    fn come_back(&mut self) {
+        let speaking_up = |(turn, _): &(Interaction, _)| turn.unprompted();
+        if !self.window_visible && self.interrupted_turn.as_ref().is_some_and(speaking_up) {
+            self.commands.push(ShellCommand::ShowWindow);
+        }
+    }
+
+    pub fn set_window_visible(&mut self, visible: bool) {
+        self.window_visible = visible;
+        // Coming back is a fresh start, not a reason to speak at once.
+        self.last_activity = std::time::Instant::now();
+        // Closed before she could say what she wanted to: then she doesn't come back with it.
+        if !visible
+            && self.phase == Phase::Thinking
+            && let Some((turn, script)) = self.interrupted_turn.take_if(|(turn, _)| turn.unprompted())
+        {
+            self.pending_reply = None;
+            self.turn_failed(turn, script);
+        }
     }
 
     /// Takes in streamed lines and, at the end, the finished reply.
@@ -456,6 +564,7 @@ impl Controller {
             Phase::Thinking => {
                 self.script.extend(lines);
                 if result.is_none() && self.script.len() >= START_AFTER_LINES {
+                    self.come_back();
                     self.dialogue.set_speed(50.0);
                     self.phase = Phase::Talking;
                     self.line_index = 0;
@@ -522,7 +631,7 @@ impl Controller {
                 let temporary = e.is_temporary()
                     && !(self.config.api == ApiProvider::Custom && matches!(e, AiError::Transport(_)));
                 if let Some((turn, script)) = self.interrupted_turn.take()
-                    && (temporary)
+                    && (turn.unprompted() || temporary)
                 {
                     self.turn_failed(turn, script);
                     return;
@@ -532,6 +641,15 @@ impl Controller {
             }
         };
 
+        if reply.lines.is_empty()
+            && let Some((_, script)) = self.interrupted_turn.take_if(|(turn, _)| turn.unprompted())
+        {
+            // Nothing came to her after all.
+            self.services.history.remove_last(self.config.character);
+            self.script = script;
+            self.resume_last_line();
+            return;
+        }
         self.keep(reply.history_entry, &reply.remember, &reply.forget);
         self.look.style = if self.config.character.has_casual_outfit() {
             reply.style
@@ -544,15 +662,20 @@ impl Controller {
             self.phase = Phase::Idle;
             self.refresh_display();
         } else {
+            self.come_back();
             self.play_script(reply.lines);
         }
     }
 
-    /// Nobody could answer for now: take the turn back and carry on as before.
+    /// Nobody could answer for now: take the turn back and carry on as before. What nobody
+    /// asked for is just tried again later.
     fn turn_failed(&mut self, turn: Interaction, interrupted: Vec<Line>) {
         self.services.history.remove_last(self.config.character);
         self.script = interrupted;
         self.resume_last_line();
+        if turn.unprompted() {
+            return;
+        }
         if let Interaction::CustomMessage(text) = turn {
             self.chat_input.set_text(&text);
         }
@@ -567,6 +690,12 @@ impl Controller {
         self.dialogue.set_speed(50.0);
         self.dialogue.say(last);
         self.dialogue.finish();
+        if self.interrupted_line && !self.script.is_empty() {
+            // It may not have been read yet.
+            self.line_index = self.script.len() - 1;
+            self.phase = Phase::Talking;
+            return;
+        }
         self.end_turn();
         self.input_mode_switchable = self.phase != Phase::Idle;
     }
@@ -589,6 +718,7 @@ impl Controller {
     /// Something went wrong: Monika explains, then everything resets.
     fn handle_error(&mut self, message: &str) {
         self.stage.place_center_large();
+        self.visitor = None;
         self.look = Look::new(Character::Monika);
         self.dialogue.set_speed(50.0);
         self.actions.clear();
@@ -614,9 +744,19 @@ impl Controller {
             return;
         };
         self.dialogue.say(&line.saying);
-        self.look.expression = line.expression;
-        self.look.pose_left = line.pose_left;
-        self.look.pose_right = line.pose_right;
+        if line.speaker.is_none()
+            && self.pending_reply.is_none()
+            && !self.script[self.line_index..].iter().any(|line| line.speaker.is_some())
+        {
+            self.visitor = None; // She has said her last words and left.
+        }
+        let look = match line.speaker {
+            Some(speaker) => self.visitor.insert(Look::new(speaker)),
+            None => &mut self.look,
+        };
+        look.expression = line.expression;
+        look.pose_left = line.pose_left;
+        look.pose_right = line.pose_right;
 
         if self.config.enable_window_controls {
             self.stage.move_to(line.new_x, line.new_scale);
@@ -669,6 +809,7 @@ impl Controller {
 
     /// The character is done talking: over to the user.
     fn end_turn(&mut self) {
+        self.visitor = None;
         // The user's answer is next.
         self.services.ai.warm_up(crate::ai::services(&self.config));
         if self.actions.is_empty() {
@@ -788,6 +929,7 @@ impl Controller {
         self.text_input = None;
         self.choice = None;
         self.poem = None;
+        self.visitor = None;
 
         self.dialogue.clear();
         self.look = Look::new(self.config.character);
@@ -859,6 +1001,11 @@ impl Controller {
         }
         self.commands.push(ShellCommand::Quit);
     }
+}
+
+/// Whether the user is there and not busy with something full screen.
+fn user_is_free() -> bool {
+    cfg!(test) || crate::platform::user_is_free()
 }
 
 fn now_unix() -> i64 {
@@ -964,10 +1111,21 @@ mod tests {
     }
 
     #[test]
-    fn an_ordinary_failure_gets_the_error_story() {
+    fn a_failure_nobody_asked_for_keeps_the_conversation() {
         let dir = tempfile::tempdir().unwrap();
         let (url, _requests) = failing_server();
         let mut c = controller(dir.path(), url);
+
+        c.begin_think(Interaction::ReachOut);
+        assert_eq!(c.phase, Phase::Thinking);
+        wait_for_reply(&mut c);
+        assert_eq!(c.phase, Phase::AwaitingInput);
+        assert_eq!(c.look.character, Character::Yuri, "Monika doesn't take over");
+        assert_eq!(c.script.len(), 1);
+        assert_eq!(c.actions, ["Tell me more"]);
+        assert!(!c.recovering_from_error && !c.needs_awake && c.popup.is_none());
+
+        // An ordinary message that really fails still gets the error story.
         c.begin_think(Interaction::Click);
         wait_for_reply(&mut c);
         assert!(c.recovering_from_error);
@@ -993,6 +1151,88 @@ mod tests {
         c.pending_reply = None;
         c.on_reply(Err(AiError::Stalled));
         assert_eq!(c.phase, Phase::Idle);
+    }
+
+    /// Makes it time for her to speak up.
+    fn long_silence(c: &mut Controller) {
+        let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap();
+        c.last_activity = ago(200);
+        c.reach_out_at = ago(1);
+    }
+
+    #[test]
+    fn speaks_up_on_her_own_unless_quiet() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = controller(dir.path(), String::new());
+        c.tick(0.0);
+        assert_eq!(c.phase, Phase::AwaitingInput, "not yet");
+
+        long_silence(&mut c);
+        c.press(ButtonAction::ToggleQuiet);
+        c.tick(0.0);
+        assert_eq!(c.phase, Phase::AwaitingInput, "quiet");
+        c.press(ButtonAction::ToggleQuiet);
+        c.chat_input.set_text("I was about to");
+        c.tick(0.0);
+        assert_eq!(c.phase, Phase::AwaitingInput, "the user is typing");
+
+        // Her last line may still be on screen, and the window hidden.
+        c.chat_input.set_text("");
+        c.phase = Phase::Talking;
+        c.line_index = 0;
+        c.set_window_visible(false);
+        long_silence(&mut c);
+        c.tick(0.0);
+        assert_eq!((c.phase, c.unanswered), (Phase::Thinking, 1));
+        assert!(c.reach_out_at > Instant::now() + Duration::from_secs(39 * 60), "less often");
+        assert!(c.take_commands().is_empty(), "she has nothing to say yet");
+        c.pending_reply = None;
+        let json = r#"{"interactions":[{"saying":"Hm."}],"actions":[]}"#;
+        c.on_reply(Ok(crate::ai::response::parse_reply(json, Character::Yuri).unwrap()));
+        assert_eq!(c.take_commands(), [ShellCommand::ShowWindow]);
+
+        // It fails: nobody notices, and an unread line is still there.
+        c.set_window_visible(true);
+        c.begin_think(Interaction::ReachOut);
+        c.pending_reply = None;
+        c.on_reply(Err(AiError::Unparseable));
+        assert_eq!((c.phase, c.dialogue.visible()), (Phase::Talking, "Hm."));
+        assert!(c.popup.is_none());
+
+        // Closed while she was still thinking of something: she stays away.
+        c.begin_think(Interaction::ReachOut);
+        c.set_window_visible(false);
+        assert!(c.pending_reply.is_none() && c.take_commands().is_empty());
+        c.begin_think(Interaction::Click);
+        assert_eq!(c.unanswered, 0);
+    }
+
+    #[test]
+    fn a_visitor_comes_and_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = controller(dir.path(), String::new());
+        assert_ne!(c.random_visit(), Interaction::Visit(Character::Yuri));
+        c.begin_think(Interaction::Visit(Character::Natsuki));
+        c.pending_reply = None;
+        let json = r#"{"interactions":[
+            {"speaker":"Yuri","saying":"Oh?","expression":"nervous","pose":"neutral"},
+            {"speaker":"Natsuki","saying":"Hey!","expression":"joyful","pose":"neutral"},
+            {"speaker":"Yuri","saying":"H-hello.","expression":"smile","pose":"neutral"},
+            {"speaker":"Natsuki","saying":"Bye!","expression":"joyful","pose":"neutral"},
+            {"speaker":"Yuri","saying":"She left.","expression":"smile","pose":"neutral"}],
+            "actions":["Wave"]}"#;
+        c.on_reply(Ok(crate::ai::response::parse_reply(json, Character::Yuri).unwrap()));
+        let mut seen = Vec::new();
+        while c.phase == Phase::Talking {
+            seen.push(c.visitor().map(|(look, speaks)| (look.character, speaks)));
+            c.dialogue.finish();
+            c.dialogue.tick(0.0);
+            c.advance();
+        }
+        let natsuki = |speaks| Some((Character::Natsuki, speaks));
+        assert_eq!(seen, [None, natsuki(true), natsuki(false), natsuki(true), None]);
+        assert_eq!(c.look.character, Character::Yuri);
+        assert!(c.visitor().is_none() && c.phase == Phase::AwaitingInput);
     }
 
     #[test]
@@ -1023,7 +1263,7 @@ mod tests {
     }
 
     #[test]
-    fn learns_facts_that_outlast_a_reset() {
+    fn learns_facts_and_can_have_nothing_to_say() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = controller(dir.path(), String::new());
         let reply = |json: &str| crate::ai::response::parse_reply(json, Character::Yuri).unwrap();
@@ -1034,5 +1274,14 @@ mod tests {
         assert_eq!(c.services.memory.facts(Character::Yuri), ["Likes tea."]);
         c.reset_fully(false);
         assert_eq!(c.services.memory.facts(Character::Yuri).len(), 1, "a reset keeps them");
+
+        c.needs_awake = false;
+        c.script = vec![Line::new("So...", "a", "1", "1")];
+        c.actions = vec!["Go on".into()];
+        c.begin_think(Interaction::ReachOut);
+        c.pending_reply = None;
+        c.on_reply(Ok(reply(r#"{"interactions":[],"actions":[]}"#)));
+        assert_eq!((c.phase, c.script.len()), (Phase::AwaitingInput, 1));
+        assert_eq!(c.actions, ["Go on"]);
     }
 }

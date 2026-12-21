@@ -672,6 +672,11 @@ pub(super) async fn post_reply(
     // Groq can't stream a reply that has to follow a schema.
     let skip = endpoint.url == GROQ_URL
         || learned.lock().is_ok_and(|l| l.no_schema.contains(&key));
+    // A visit brings its own schema, for two speakers.
+    let (field, usual) = schema_field(endpoint.format, character, None);
+    let mut plain_payload = payload.clone();
+    let own = plain_payload.as_object_mut().and_then(|p| p.remove(field));
+    let payload = &plain_payload;
     if skip {
         return post(http, endpoint, payload, character, sink, patience)
             .await
@@ -679,8 +684,7 @@ pub(super) async fn post_reply(
     }
 
     let mut with_schema = payload.clone();
-    let (field, schema) = schema_field(endpoint.format, character);
-    with_schema[field] = schema;
+    with_schema[field] = own.unwrap_or(usual);
     let (status, body) = post(http, endpoint, &with_schema, character, sink, patience).await?;
     // Only a rejected request is worth repeating: 400 / 422 is how servers say they
     // don't support a parameter. Other errors (bad key, no credits) would fail again.

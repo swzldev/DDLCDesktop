@@ -34,6 +34,8 @@ pub mod metrics {
     pub const BUTTON_FONT: f32 = 2.2;
     pub const BUTTON_PAD: f32 = 0.01;
     pub const BUTTONS_Y: f32 = 0.855;
+    /// Room kept free at each end of the row, where the arrows are when it scrolls.
+    pub const BUTTONS_MARGIN: f32 = 0.05;
 
     pub const DIALOGUE_FONT: f32 = 2.6;
     pub const DIALOGUE_CENTER: (f32, f32) = (0.5, 0.88);
@@ -43,6 +45,10 @@ pub mod metrics {
     pub const TEXTBOX_Y: f32 = 0.7;
     /// How bright the character is drawn while a choice menu or popup covers her.
     pub const DIMMED_CHARACTER_BRIGHTNESS: f32 = 0.75;
+
+    /// How far to each side two characters stand, and how bright the one who listens is.
+    pub const VISIT_OFFSET: f32 = 0.18;
+    pub const LISTENER_BRIGHTNESS: f32 = 0.7;
 
     pub const POPUP_W: f32 = 0.6;
     pub const POPUP_H: f32 = 0.25;
@@ -110,6 +116,33 @@ pub fn button_row(sizes: &[(f32, f32)]) -> Vec<LabelBox> {
             label
         })
         .collect()
+}
+
+/// The buttons to show of a row that may be too long for the window: all of them, or as
+/// many as fit from number `first` on, which is corrected if it is too high.
+pub fn visible_buttons(sizes: &[(f32, f32)], first: &mut usize) -> std::ops::Range<usize> {
+    let width = |sizes: &[(f32, f32)]| sizes.iter().map(|(w, _)| w + BUTTON_PAD * 2.0).sum::<f32>();
+    let fits = |from: usize, to: usize| width(&sizes[from..to]) <= 1.0 - BUTTONS_MARGIN * 2.0;
+    // The furthest it scrolls: until the last button is in view.
+    let last_start = (0..sizes.len()).find(|&from| fits(from, sizes.len())).unwrap_or(0);
+    *first = (*first).min(last_start);
+    let end = (*first..=sizes.len()).rev().find(|&to| fits(*first, to));
+    *first..end.unwrap_or(sizes.len())
+}
+
+/// The arrow at the left or right end of a row that scrolls.
+pub fn scroll_arrow((w, h): (f32, f32), right: bool) -> LabelBox {
+    let x = if right { 1.0 - BUTTONS_MARGIN / 2.0 } else { BUTTONS_MARGIN / 2.0 };
+    LabelBox {
+        center: (x, BUTTONS_Y),
+        size: (w + BUTTON_PAD, h),
+        hit: Rect {
+            left: x - BUTTONS_MARGIN / 2.0,
+            right: x + BUTTONS_MARGIN / 2.0,
+            top: BUTTONS_Y - h / 2.0,
+            bottom: BUTTONS_Y + h / 2.0,
+        },
+    }
 }
 
 /// Lays out the popup option row.
@@ -283,6 +316,27 @@ mod tests {
         let many = choice_column(&[CHOICE_H; 8], CHOICE_W);
         assert!(many.last().unwrap().hit.bottom <= CHOICE_MAX_BOTTOM + 1e-6);
         assert!(many[0].hit.top >= 0.0);
+    }
+
+    #[test]
+    fn a_long_button_row_scrolls_to_both_ends() {
+        let short = [(0.1, 0.03); 3];
+        let mut first = 2;
+        assert_eq!(visible_buttons(&short, &mut first), 0..3);
+        assert_eq!(first, 0, "nothing to scroll");
+
+        let long = [(0.13, 0.03); 9]; // 0.15 each with padding: 6 fit
+        assert_eq!(visible_buttons(&long, &mut first), 0..6);
+        first = 1;
+        assert_eq!(visible_buttons(&long, &mut first), 1..7);
+        first = 50;
+        assert_eq!(visible_buttons(&long, &mut first), 3..9);
+        assert_eq!(first, 3);
+        for label in button_row(&long[3..9]) {
+            assert!(label.hit.left >= scroll_arrow((0.01, 0.03), false).hit.right);
+            assert!(label.hit.right <= scroll_arrow((0.01, 0.03), true).hit.left);
+        }
+        assert_eq!(visible_buttons(&[], &mut 0), 0..0);
     }
 
     #[test]

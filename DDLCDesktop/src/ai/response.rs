@@ -173,9 +173,16 @@ fn item_pose(item: &Value) -> &str {
         .unwrap_or("neutral")
 }
 
+/// The visiting club member who says this one, if it isn't `character`.
+fn item_visitor(item: &Value, character: Character) -> Option<Character> {
+    let speaker = str_field(item, "speaker")?.trim().to_lowercase();
+    Character::from_key(&speaker).filter(|&c| c != character)
+}
+
 /// The screen lines for one interaction object: one per page of its saying.
 pub fn item_lines(item: &Value, character: Character) -> Vec<Line> {
-    let profile = character.profile();
+    let visitor = item_visitor(item, character);
+    let profile = visitor.unwrap_or(character).profile();
     let saying = str_field(item, "saying").unwrap_or_default();
     let expression = str_field(item, "expression").unwrap_or_default();
     let pose = item_pose(item);
@@ -190,8 +197,10 @@ pub fn item_lines(item: &Value, character: Character) -> Vec<Line> {
         };
         (side("pose_left"), side("pose_right"))
     });
-    let new_x = int_field(item, "new_x");
-    let new_scale = int_field(item, "new_scale");
+    // The window is hers: a visitor doesn't move it.
+    let place = |key| if visitor.is_some() { -1 } else { int_field(item, key) };
+    let new_x = place("new_x");
+    let new_scale = place("new_scale");
 
     pages(saying, PAGE_CHARS)
         .into_iter()
@@ -205,6 +214,7 @@ pub fn item_lines(item: &Value, character: Character) -> Vec<Line> {
             new_x: (i == 0 && new_x != -1).then_some(new_x as i32),
             new_scale: (i == 0 && new_scale != -1).then_some(new_scale as i32),
             offer_discord: false,
+            speaker: visitor,
         })
         .collect()
 }
@@ -388,9 +398,15 @@ pub fn parse_reply(json_text: &str, character: Character) -> Result<Reply, AiErr
         let expression = str_field(item, "expression").unwrap_or_default();
         if !saying.is_empty() {
             // History keeps the whole saying; only the screen splits it into pages.
-            sayings.push(saying.to_string());
+            sayings.push(match item_visitor(item, character) {
+                Some(visitor) => format!("{visitor} says: {saying}"),
+                None => saying.to_string(),
+            });
         }
         lines.extend(item_lines(item, character));
+        if item_visitor(item, character).is_some() {
+            continue; // The history keeps her own looks.
+        }
         last_expression = if expression.is_empty() {
             "neutral"
         } else {
@@ -514,6 +530,26 @@ mod tests {
         assert!(interpret(&body, Character::Monika).unwrap().is_some());
         assert!(!truncated(&body));
         assert_eq!(answered_by(&body).as_deref(), Some("a/b"));
+    }
+
+    #[test]
+    fn a_visitor_speaks_with_her_own_looks() {
+        let reply = parse_reply(
+            r#"{"interactions":[
+                {"speaker":"Yuri","saying":"\"Oh.\"","expression":"nervous","pose":"chest_hand_fidget","new_x":20},
+                {"speaker":"Natsuki","saying":"\"Hey!\"","expression":"smartass","pose":"hands_on_hips","new_x":20}
+            ]}"#,
+            Character::Yuri,
+        )
+        .unwrap();
+        let [yuri, natsuki] = reply.lines.as_slice() else { panic!() };
+        assert_eq!((yuri.speaker, yuri.pose_left.as_str(), yuri.new_x), (None, "2", Some(20)));
+        assert_eq!(natsuki.speaker, Some(Character::Natsuki));
+        assert_eq!((natsuki.expression.as_str(), natsuki.pose_left.as_str()), ("y", "2"));
+        assert_eq!(natsuki.new_x, None, "the window is Yuri's");
+        let ChatEntry::CharacterResponse { sayings, expression, .. } = &reply.history_entry else { panic!() };
+        assert_eq!(sayings[1], "Natsuki says: \"Hey!\"");
+        assert_eq!(expression, "nervous");
     }
 
     #[test]

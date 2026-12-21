@@ -302,3 +302,30 @@ pub fn claim_single_instance() -> Option<Box<dyn Fn() + Send>> {
         }))
     }
 }
+
+/// How long without a key press or mouse move counts as away.
+const AWAY_AFTER_MS: u32 = 10 * 60 * 1000;
+
+/// See [`super::user_is_free`].
+pub fn user_is_free() -> bool {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    use windows_sys::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState,
+    };
+
+    let mut input = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    let mut state = 0;
+    // SAFETY: both only write to the local passed in.
+    let (away, asked) = unsafe {
+        let known = GetLastInputInfo(&mut input) != 0;
+        let idle = GetTickCount().wrapping_sub(input.dwTime);
+        (known && idle > AWAY_AFTER_MS, SHQueryUserNotificationState(&mut state) >= 0)
+    };
+    let busy = [QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN];
+    !away && !(asked && busy.contains(&state))
+}

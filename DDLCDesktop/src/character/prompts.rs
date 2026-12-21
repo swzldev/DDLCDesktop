@@ -28,6 +28,43 @@ pub fn system_prompt(character: Character, preset: &str, pronouns: &str, languag
     )
 }
 
+/// Added to the system prompt when another club member drops by.
+pub fn visit_prompt(character: Character, visitor: Character) -> String {
+    let (host, guest) = (character.name(), visitor.name());
+    let about = match visitor {
+        Character::Monika => {
+            "the club president: confident, witty, caring, and a little too aware that they all \
+             came out of a game. She likes piano, coffee and debate"
+        }
+        Character::Yuri => {
+            "shy, elegant and thoughtful. She loves tea, horror novels and long words, and gets \
+             flustered when she notices how much she has been talking"
+        }
+        Character::Natsuki => {
+            "short-tempered and proud, and soft underneath. She loves manga, baking and cute \
+             things, writes simple poems, and bickers with Yuri about writing"
+        }
+        Character::Sayori => {
+            "cheerful, clumsy and always hungry. She makes peace between the others and hides \
+             her own bad days behind jokes"
+        }
+    };
+    let profile = visitor.profile();
+    format!(
+        "\n\nFor this reply only, {guest} from the club drops by on the user's desktop. {guest} \
+         is {about}.
+Give the scene all the interactions it needs, 10 or more: {host} notices her, the two of them talk about something specific \
+in their own voices, they draw the user in, and then {guest} says goodbye and leaves. The last \
+interaction is {host}'s, alone with the user again.
+Every interaction also has \"speaker\": exactly \"{host}\" or \"{guest}\". For narration it is the \
+one it is about. When {guest} is the speaker, use only her lists:
+{guest} expressions: {}
+{guest} poses: {}",
+        profile.expression_list(),
+        profile.pose_list(),
+    )
+}
+
 /// The personality text for a preset, or `None` if the preset is unknown.
 fn behaviour(character: Character, preset: &str) -> Option<&'static str> {
     let preset = match preset {

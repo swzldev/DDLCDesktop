@@ -120,6 +120,8 @@ pub struct RequestContext {
     pub memories: Vec<String>,
     /// How many older ones were left out (the rest keep their numbers).
     pub first_memory: usize,
+    /// Another club member who takes part in this reply.
+    pub visitor: Option<Character>,
 }
 
 impl RequestContext {
@@ -136,6 +138,7 @@ impl RequestContext {
             openrouter: config.api == ApiProvider::OpenRouter,
             memories: Vec::new(),
             first_memory: 0,
+            visitor: None,
         }
     }
 
@@ -169,6 +172,9 @@ impl RequestContext {
             for (i, fact) in self.memories.iter().enumerate() {
                 system.push_str(&format!("{}. {fact}\n", self.first_memory + i + 1));
             }
+        }
+        if let Some(visitor) = self.visitor {
+            system.push_str(&prompts::visit_prompt(self.character, visitor));
         }
         if recent_start > start {
             system.push_str("\n\nConversation so far:\n");
@@ -206,6 +212,10 @@ impl RequestContext {
         }
         if self.format == ApiFormat::ChatCompletions && self.model.starts_with("gemini") {
             payload["reasoning_effort"] = json!("low");
+        }
+        if self.visitor.is_some() {
+            let (field, schema) = schema_field(self.format, self.character, self.visitor);
+            payload[field] = schema;
         }
         payload
     }
@@ -248,12 +258,14 @@ impl RequestContext {
 /// then Gemini and Groq if there are keys, then the spares.
 pub fn routes(
     config: &Config,
+    visitor: Option<Character>,
     memories: &[String],
     history: &[ChatEntry],
     current: &ChatEntry,
 ) -> Vec<(Endpoint, Value)> {
     let base = RequestContext {
         memories: memories.to_vec(),
+        visitor,
         ..RequestContext::from_config(config)
     };
     let on_openrouter = config.api == ApiProvider::OpenRouter;
@@ -345,8 +357,12 @@ pub fn ask_to_continue(payload: &mut Value, format: ApiFormat, said: &ChatEntry)
 }
 
 /// The payload field and value that ask `format` for structured output.
-pub fn schema_field(format: ApiFormat, character: Character) -> (&'static str, Value) {
-    let mut reply = reply_format(character);
+pub fn schema_field(
+    format: ApiFormat,
+    character: Character,
+    visitor: Option<Character>,
+) -> (&'static str, Value) {
+    let mut reply = reply_format(character, visitor);
     match format {
         ApiFormat::Responses => ("text", json!({ "format": reply })),
         ApiFormat::ChatCompletions => {
@@ -363,20 +379,39 @@ pub fn schema_field(format: ApiFormat, character: Character) -> (&'static str, V
 /// The `text.format` that asks the API for a reply matching the prompt's JSON form
 /// ("structured outputs"). Servers and models that can't do this get the same request
 /// without it (see [`crate::ai::client`]); the prompt describes the form either way.
-pub fn reply_format(character: Character) -> Value {
+pub fn reply_format(character: Character, visitor: Option<Character>) -> Value {
     let profile = character.profile();
-    let interaction = json!({
+    let mut expressions = profile.expression_names();
+    let mut poses = profile.pose_names();
+    if let Some(visitor) = visitor {
+        // Each name once: strict schemas refuse repeats.
+        for (names, more) in [
+            (&mut expressions, visitor.profile().expression_names()),
+            (&mut poses, visitor.profile().pose_names()),
+        ] {
+            let new: Vec<_> = more.into_iter().filter(|n| !names.contains(n)).collect();
+            names.extend(new);
+        }
+    }
+    let mut interaction = json!({
         "type": "object",
         "properties": {
             "saying": { "type": "string" },
-            "expression": { "type": "string", "enum": profile.expression_names() },
-            "pose": { "type": "string", "enum": profile.pose_names() },
+            "expression": { "type": "string", "enum": expressions },
+            "pose": { "type": "string", "enum": poses },
             "new_x": { "type": "integer", "description": "-1 to stay, or 0-100" },
             "new_scale": { "type": "integer", "description": "-1 to keep the size, or 1-10" },
         },
         "required": ["saying", "expression", "pose", "new_x", "new_scale"],
         "additionalProperties": false,
     });
+    if let Some(visitor) = visitor {
+        interaction["properties"]["speaker"] =
+            json!({ "type": "string", "enum": [character.name(), visitor.name()] });
+        if let Some(required) = interaction["required"].as_array_mut() {
+            required.push("speaker".into());
+        }
+    }
     json!({
         "type": "json_schema",
         "name": "character_reply",
@@ -441,6 +476,7 @@ mod tests {
             openrouter: false,
             memories: Vec::new(),
             first_memory: 0,
+            visitor: None,
         }
     }
 
@@ -457,7 +493,7 @@ mod tests {
         assert_eq!(payload["max_tokens"], 100);
         assert_eq!(payload["reasoning"]["effort"], "low");
 
-        let (key, value) = schema_field(ApiFormat::ChatCompletions, Character::Monika);
+        let (key, value) = schema_field(ApiFormat::ChatCompletions, Character::Monika, None);
         assert_eq!(key, "response_format");
         assert_eq!(value["json_schema"]["name"], "character_reply");
         assert!(value["json_schema"]["schema"]["properties"]["interactions"].is_object());
@@ -470,7 +506,7 @@ mod tests {
             ..Config::default()
         };
         let models = |config: &Config| -> Vec<String> {
-            let routes = routes(config, &[], &[], &user(1));
+            let routes = routes(config, None, &[], &[], &user(1));
             for (endpoint, payload) in &routes {
                 // Each key only ever goes to its own service, with its own fields.
                 let (key, direct) = match endpoint.url.as_str() {
@@ -496,7 +532,7 @@ mod tests {
         config.groq_key = "q".into();
         assert_eq!(models(&config)[5], GROQ_MODEL);
         let facts: Vec<String> = (1..=30).map(|i| format!("Fact {i}.")).collect();
-        let routes = routes(&config, &facts, &[], &user(1));
+        let routes = routes(&config, None, &facts, &[], &user(1));
         assert_eq!(routes[5].1["max_tokens"], GROQ_MAX_TOKENS);
         let system = routes[5].1["messages"][0]["content"].as_str().unwrap();
         assert!(system.contains("\n30. Fact 30.") && system.contains("\n11. Fact 11."));
@@ -562,12 +598,28 @@ mod tests {
 
     #[test]
     fn reply_format_lists_the_characters_names() {
-        let format = reply_format(Character::Monika);
+        let format = reply_format(Character::Monika, None);
         let item = &format["schema"]["properties"]["interactions"]["items"]["properties"];
         let expressions = item["expression"]["enum"].as_array().unwrap();
         assert!(expressions.contains(&json!("joyful")));
         let poses = item["pose"]["enum"].as_array().unwrap();
         assert!(poses.contains(&json!("one_hand_hip")));
+    }
+
+    #[test]
+    fn a_visit_has_two_speakers() {
+        let mut c = ctx(4);
+        c.character = Character::Yuri;
+        c.visitor = Some(Character::Natsuki);
+        let payload = c.build_payload(&[], &user(1));
+        let item = &payload["text"]["format"]["schema"]["properties"]["interactions"]["items"];
+        assert_eq!(item["properties"]["speaker"]["enum"], json!(["Yuri", "Natsuki"]));
+        assert!(item["required"].as_array().unwrap().contains(&json!("speaker")));
+        let expressions = item["properties"]["expression"]["enum"].as_array().unwrap();
+        assert!(expressions.contains(&json!("smartass")));
+        assert_eq!(expressions.iter().filter(|e| **e == "smile").count(), 1);
+        let system = payload["input"][0]["content"].as_str().unwrap();
+        assert!(system.contains("Natsuki expressions: ["));
     }
 
     #[test]

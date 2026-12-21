@@ -33,6 +33,10 @@ pub enum Interaction {
     CustomMessage(String),
     /// The user picked words for a poem (DDLC's poem game).
     Poem(Vec<String>),
+    /// The character starts talking on her own.
+    ReachOut,
+    /// Another club member drops by and the two of them talk.
+    Visit(Character),
 }
 
 impl Interaction {
@@ -53,6 +57,26 @@ impl Interaction {
                  she feels about the words they chose.",
                 words.join(", ")
             ),
+            Interaction::ReachOut => format!(
+                "It is {}. {user} hasn't said anything for a while, so {name} speaks up first: \
+                 a thought, a question or something she remembers \
+                 about {user}. She picks a new subject and doesn't complain about the silence.",
+                chrono::Local::now().format("%A, %H:%M")
+            ),
+            Interaction::Visit(visitor) => format!("{visitor} drops by to see {name}."),
+        }
+    }
+
+    /// Whether the character did this on her own: nobody waits for it, so nobody needs to
+    /// hear about it if it fails.
+    pub fn unprompted(&self) -> bool {
+        matches!(self, Interaction::ReachOut | Interaction::Visit(_))
+    }
+
+    pub fn visitor(&self) -> Option<Character> {
+        match self {
+            Interaction::Visit(visitor) => Some(*visitor),
+            _ => None,
         }
     }
 

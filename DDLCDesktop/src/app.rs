@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -15,7 +15,7 @@ use winit::window::{CursorIcon, Window, WindowId, WindowLevel};
 
 use crate::ai::AiClient;
 use crate::config::ConfigStore;
-use crate::controller::{Controller, Services, ShellCommand};
+use crate::controller::{ButtonAction, Controller, Services, ShellCommand};
 use crate::history::{JsonHistoryRepository, MemoryStore};
 use crate::keys::{self, KeyAction, KeyPress};
 use crate::paths::AppPaths;
@@ -51,6 +51,8 @@ const FALLBACK_DISPLAY: Area = Area {
     width: 1920,
     height: 1080,
 };
+/// Touchpad scrolling that counts as one step of a mouse wheel.
+const WHEEL_PIXELS: f64 = 40.0;
 /// How often at most to put the window back to its size after something else changed it.
 const RESIZE_FIX_INTERVAL: Duration = Duration::from_millis(250);
 /// How often to check for the end of a music track while nothing else is happening.
@@ -134,6 +136,9 @@ struct Running {
 
     pointer: Pointer,
     modifiers: ModifiersState,
+    /// Scrolling of the textbox buttons, and wheel movement short of one more button.
+    first_button: usize,
+    wheel: f64,
     /// Whether the input method is enabled (only while a text field has the keyboard).
     ime_allowed: bool,
     ime_area: Option<PixelRect>,
@@ -176,6 +181,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::ShowWindow => {
                 app.presenter.show(true);
                 app.visible = true;
+                app.controller.set_window_visible(true);
                 app.last_frame = None;
             }
             AppEvent::Quit => event_loop.exit(),
@@ -216,6 +222,16 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                 }
             },
+            WindowEvent::MouseWheel { delta, .. } => {
+                let notches = match delta {
+                    // Down and right both go forward.
+                    MouseScrollDelta::LineDelta(x, y) => f64::from(x - y),
+                    MouseScrollDelta::PixelDelta(p) => (p.x - p.y) / WHEEL_PIXELS,
+                };
+                app.wheel += notches;
+                app.scroll_buttons(app.wheel.trunc() as isize);
+                app.wheel = app.wheel.fract();
+            }
             // A minimised window is parked far off the screen.
             WindowEvent::Moved(position) if position.x > -32000 => {
                 app.controller.window_moved(position.x, position.y);
@@ -270,8 +286,9 @@ impl ApplicationHandler<AppEvent> for App {
         app.idle = !app.controller.is_animating();
         if app.idle && app.visible && app.wrong_size {
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + RESIZE_FIX_INTERVAL));
-        } else if app.idle && app.controller.is_music_playing() {
-            // Wake now and then to start the next track when this one ends.
+        } else if app.idle && (app.controller.is_music_playing() || app.controller.may_speak_up()) {
+            // Wake now and then to start the next track when this one ends, or for her to
+            // do something on her own.
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + MUSIC_POLL));
         } else if app.idle {
             event_loop.set_control_flow(ControlFlow::Wait);
@@ -356,6 +373,8 @@ impl Running {
             _tray: tray,
             pointer: Pointer::default(),
             modifiers: ModifiersState::empty(),
+            first_button: 0,
+            wheel: 0.0,
             ime_allowed: false,
             ime_area: None,
             hits: HitMap::default(),
@@ -388,6 +407,13 @@ impl Running {
                 ShellCommand::HideWindow => {
                     self.presenter.hide();
                     self.visible = false;
+                    self.controller.set_window_visible(false);
+                }
+                ShellCommand::ShowWindow => {
+                    self.presenter.show(false);
+                    self.visible = true;
+                    self.controller.set_window_visible(true);
+                    self.last_frame = None;
                 }
             }
         }
@@ -475,10 +501,14 @@ impl Running {
             Some(Hit::Button { action, enabled }) => {
                 if enabled {
                     self.controller.press(action);
+                    if matches!(action, ButtonAction::Open(_) | ButtonAction::BackToMain) {
+                        self.first_button = 0; // Another row.
+                    }
                 }
             }
             Some(Hit::Choice(index)) => self.controller.pick_choice(index),
             Some(Hit::PopupOption(index)) => self.controller.answer_popup(index),
+            Some(Hit::ScrollButtons(step)) => self.scroll_buttons(step),
             None => self.controller.click(),
         }
         // After the action, so a volume change is heard at the new volume.
@@ -488,6 +518,11 @@ impl Running {
         ) {
             self.play(Sfx::Select);
         }
+    }
+
+    /// The end of the row is only known when it is laid out, which corrects this.
+    fn scroll_buttons(&mut self, step: isize) {
+        self.first_button = self.first_button.saturating_add_signed(step);
     }
 
     /// Something other than us may have resized the window (Windows DPI handling when it
@@ -524,6 +559,7 @@ impl Running {
                 text: self.renderer.text(),
                 sprites: &mut self.sprites,
                 cursor,
+                first_button: &mut self.first_button,
             },
         );
         self.hits = hits;

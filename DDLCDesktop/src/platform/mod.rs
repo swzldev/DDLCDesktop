@@ -95,3 +95,16 @@ pub fn fatal_dialog(message: &str) {
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
 }
+
+/// Whether the user is at the computer and nothing is full screen (a game, a film, a
+/// presentation), so it's fine to start talking to them.
+pub fn user_is_free() -> bool {
+    #[cfg(windows)]
+    {
+        windows::user_is_free()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}

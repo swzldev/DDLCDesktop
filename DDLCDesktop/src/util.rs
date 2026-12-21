@@ -37,6 +37,12 @@ pub fn write_json_atomic<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::R
     std::fs::rename(&tmp, path)
 }
 
+/// A random number below `n` (which must not be 0).
+pub fn random_below(n: u64) -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(()) % n
+}
+
 /// Current time as used in chat history timestamps (UTC, `YYYY-MM-DD HH:MM:SS`).
 pub fn timestamp_now() -> String {
     chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()

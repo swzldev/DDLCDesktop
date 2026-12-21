@@ -1,6 +1,8 @@
 //! Dialogue lines and the built-in scripted stories (first-run setup, update prompt and
 //! error explanation). These are always told by Monika.
 
+use crate::character::Character;
+
 /// One line of dialogue together with how the character should look while saying it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
@@ -16,6 +18,8 @@ pub struct Line {
     pub new_scale: Option<i32>,
     /// After this line, offer to open the Discord server in the browser.
     pub offer_discord: bool,
+    /// The visiting club member who says it; `None` for the character herself.
+    pub speaker: Option<Character>,
 }
 
 impl Line {
@@ -28,6 +32,7 @@ impl Line {
             new_x: None,
             new_scale: None,
             offer_discord: false,
+            speaker: None,
         }
     }
 

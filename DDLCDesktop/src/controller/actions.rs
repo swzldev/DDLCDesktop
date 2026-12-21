@@ -83,6 +83,10 @@ impl Controller {
                 &["Forget", "Cancel"],
                 PopupKind::ConfirmForget,
             ),
+            A::ToggleQuiet => {
+                self.config.quiet_mode = !self.config.quiet_mode;
+                self.save_config();
+            }
             A::ToggleWindowControl => {
                 self.config.enable_window_controls = !self.config.enable_window_controls;
                 self.save_config();

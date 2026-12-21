@@ -121,6 +121,8 @@ pub struct Config {
     pub gemini_key: String,
     /// A Groq API key: one more service to ask, kept like the Gemini key.
     pub groq_key: String,
+    /// She only talks when spoken to: no first messages or visitors.
+    pub quiet_mode: bool,
 
     // user
     pub pronouns: String,
@@ -167,6 +169,7 @@ impl Default for Config {
             max_tokens: 0,
             gemini_key: String::new(),
             groq_key: String::new(),
+            quiet_mode: false,
             pronouns: "he/him".into(),
             user_name: "User".into(),
             language: "English".into(),
@@ -226,6 +229,7 @@ impl Config {
             max_tokens: int_or("max_tokens", d.max_tokens.into()).clamp(0, u32::MAX.into()) as u32,
             gemini_key: d.gemini_key,
             groq_key: d.groq_key,
+            quiet_mode: bool_or("quiet_mode", d.quiet_mode),
             pronouns: str_or("pronouns", &d.pronouns),
             user_name: str_or("user_name", &d.user_name),
             language: str_or("language", &d.language),
@@ -271,6 +275,7 @@ impl Config {
         put("custom_endpoint", json!(self.custom_endpoint));
         put("message_history_size", json!(self.message_history_size));
         put("max_tokens", json!(self.max_tokens));
+        put("quiet_mode", json!(self.quiet_mode));
         put("pronouns", json!(self.pronouns));
         put("user_name", json!(self.user_name));
         put("language", json!(self.language));
