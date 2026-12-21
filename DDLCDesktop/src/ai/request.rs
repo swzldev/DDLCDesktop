@@ -38,6 +38,7 @@ const GROQ_MODEL: &str = "qwen/qwen3.8-27b";
 /// short.
 const GROQ_MAX_TOKENS: u32 = 2500;
 const GROQ_HISTORY: u32 = 6;
+const GROQ_MEMORIES: usize = 20;
 
 /// The wire format of an endpoint, told apart by its URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +116,10 @@ pub struct RequestContext {
     pub format: ApiFormat,
     /// OpenRouter's own fields (reasoning effort) are added.
     pub openrouter: bool,
+    /// Lasting facts about the user, oldest first.
+    pub memories: Vec<String>,
+    /// How many older ones were left out (the rest keep their numbers).
+    pub first_memory: usize,
 }
 
 impl RequestContext {
@@ -129,6 +134,8 @@ impl RequestContext {
             history_size: config.message_history_size,
             format: Endpoint::from_config(config).format,
             openrouter: config.api == ApiProvider::OpenRouter,
+            memories: Vec::new(),
+            first_memory: 0,
         }
     }
 
@@ -157,6 +164,12 @@ impl RequestContext {
 
         let mut system =
             prompts::system_prompt(self.character, &self.preset, &self.pronouns, &self.language);
+        if !self.memories.is_empty() {
+            system.push_str(&format!("\n\n{} remembers about the user:\n", self.character.name()));
+            for (i, fact) in self.memories.iter().enumerate() {
+                system.push_str(&format!("{}. {fact}\n", self.first_memory + i + 1));
+            }
+        }
         if recent_start > start {
             system.push_str("\n\nConversation so far:\n");
             for entry in &history[start..recent_start] {
@@ -235,10 +248,14 @@ impl RequestContext {
 /// then Gemini and Groq if there are keys, then the spares.
 pub fn routes(
     config: &Config,
+    memories: &[String],
     history: &[ChatEntry],
     current: &ChatEntry,
 ) -> Vec<(Endpoint, Value)> {
-    let base = RequestContext::from_config(config);
+    let base = RequestContext {
+        memories: memories.to_vec(),
+        ..RequestContext::from_config(config)
+    };
     let on_openrouter = config.api == ApiProvider::OpenRouter;
     let chosen = &config.model;
     let free = on_openrouter && chosen.ends_with(":free");
@@ -255,6 +272,9 @@ pub fn routes(
         if groq {
             context.max_tokens = GROQ_MAX_TOKENS;
             context.history_size = context.history_size.min(GROQ_HISTORY);
+            let old = context.memories.len().saturating_sub(GROQ_MEMORIES);
+            context.memories.drain(..old);
+            context.first_memory = old;
         }
         let mut payload = context.build_payload(history, current);
         if groq {
@@ -367,8 +387,10 @@ pub fn reply_format(character: Character) -> Value {
                 "interactions": { "type": "array", "items": interaction },
                 "style": { "type": "string", "enum": ["normal", "casual"] },
                 "actions": { "type": "array", "items": { "type": "string" } },
+                "remember": { "type": "array", "items": { "type": "string" } },
+                "forget": { "type": "array", "items": { "type": "integer" } },
             },
-            "required": ["interactions", "style", "actions"],
+            "required": ["interactions", "style", "actions", "remember", "forget"],
             "additionalProperties": false,
         },
     })
@@ -417,6 +439,8 @@ mod tests {
             history_size,
             format: ApiFormat::Responses,
             openrouter: false,
+            memories: Vec::new(),
+            first_memory: 0,
         }
     }
 
@@ -446,7 +470,7 @@ mod tests {
             ..Config::default()
         };
         let models = |config: &Config| -> Vec<String> {
-            let routes = routes(config, &[], &user(1));
+            let routes = routes(config, &[], &[], &user(1));
             for (endpoint, payload) in &routes {
                 // Each key only ever goes to its own service, with its own fields.
                 let (key, direct) = match endpoint.url.as_str() {
@@ -471,14 +495,27 @@ mod tests {
         // Groq is behind Gemini, with a small prompt.
         config.groq_key = "q".into();
         assert_eq!(models(&config)[5], GROQ_MODEL);
-        let routes = routes(&config, &[], &user(1));
+        let facts: Vec<String> = (1..=30).map(|i| format!("Fact {i}.")).collect();
+        let routes = routes(&config, &facts, &[], &user(1));
         assert_eq!(routes[5].1["max_tokens"], GROQ_MAX_TOKENS);
+        let system = routes[5].1["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("\n30. Fact 30.") && system.contains("\n11. Fact 11."));
+        assert!(!system.contains("Fact 10."));
 
         // Another free model goes first; a paid one was chosen on purpose and stands alone.
         config.model = "x/y:free".into();
         assert_eq!(models(&config)[..2], ["x/y:free", FREE_CHAT[0]]);
         config.model = "openai/gpt".into();
         assert_eq!(models(&config), ["openai/gpt"]);
+    }
+
+    #[test]
+    fn memories_are_numbered_in_the_prompt() {
+        let mut c = ctx(4);
+        c.memories = vec!["Likes tea.".into(), "Has a cat.".into()];
+        let payload = c.build_payload(&[], &user(1));
+        let system = payload["input"][0]["content"].as_str().unwrap();
+        assert!(system.contains("Monika remembers about the user:\n1. Likes tea.\n2. Has a cat.\n"));
     }
 
     fn user(n: usize) -> ChatEntry {

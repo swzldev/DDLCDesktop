@@ -16,7 +16,7 @@ use winit::window::{CursorIcon, Window, WindowId, WindowLevel};
 use crate::ai::AiClient;
 use crate::config::ConfigStore;
 use crate::controller::{Controller, Services, ShellCommand};
-use crate::history::JsonHistoryRepository;
+use crate::history::{JsonHistoryRepository, MemoryStore};
 use crate::keys::{self, KeyAction, KeyPress};
 use crate::paths::AppPaths;
 use crate::platform::{self, Area, Geometry, Presenter};
@@ -323,6 +323,7 @@ impl Running {
         let services = Services {
             config_store: ConfigStore::new(paths.config_file()),
             history: Box::new(JsonHistoryRepository::open(paths.history_file())),
+            memory: MemoryStore::open(paths.memory_file()),
             ai: AiClient::new(waker.clone())?,
             presence: PresenceService::new(),
             updater: Updater::new(paths.updater_exe(), paths.root().to_path_buf()),

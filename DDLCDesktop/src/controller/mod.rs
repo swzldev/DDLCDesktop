@@ -21,6 +21,7 @@ pub mod choice;
 pub mod input;
 pub mod menu;
 mod music;
+mod poem;
 pub mod scene;
 mod setup;
 
@@ -32,7 +33,7 @@ use crate::platform::Area;
 use crate::ai::{AiClient, AiError, Interaction, Pending, PendingReply, Reply};
 use crate::character::Character;
 use crate::config::{ApiProvider, Config, ConfigStore, InputMode};
-use crate::history::{ChatEntry, HistoryRepository};
+use crate::history::{MemoryStore, ChatEntry, HistoryRepository};
 use crate::services::music::MusicPlayer;
 use crate::services::updater::{UpdateCheck, Updater};
 use crate::services::{
@@ -73,6 +74,7 @@ pub enum PopupKind {
     /// The update check failed: retry or ignore it.
     UpdateFailed,
     ConfirmPreset(String),
+    ConfirmForget,
     /// Offered after a scripted line: open the Discord server, then carry on.
     JoinDiscord,
     /// "Skip setup" was pressed: confirm it.
@@ -92,6 +94,7 @@ pub struct Popup {
 pub struct Services {
     pub config_store: ConfigStore,
     pub history: Box<dyn HistoryRepository>,
+    pub memory: MemoryStore,
     pub ai: AiClient,
     pub presence: PresenceService,
     pub updater: Updater,
@@ -133,6 +136,8 @@ pub struct Controller {
     /// What the character is answering and the script before it: if no model has room, the
     /// conversation goes back to that instead of resetting.
     interrupted_turn: Option<(Interaction, Vec<Line>)>,
+    /// Words picked so far while the poem game is on.
+    poem: Option<Vec<String>>,
     auto_mode: bool,
     auto_timer: f32,
     input_mode_switchable: bool,
@@ -194,6 +199,7 @@ impl Controller {
             recovering_from_error: false,
             waiting_for_line: false,
             interrupted_turn: None,
+            poem: None,
             auto_mode: false,
             auto_timer: 0.0,
             input_mode_switchable: false,
@@ -309,6 +315,12 @@ impl Controller {
                 }
             }
             PopupKind::CheckFailed(failed) => self.answer_failed_check(failed, index),
+            PopupKind::ConfirmForget => {
+                if yes {
+                    self.services.memory.clear();
+                    self.open_settings(SettingsPage::User);
+                }
+            }
             PopupKind::ConfirmPreset(preset) => {
                 if yes {
                     self.config.behaviour_preset = preset;
@@ -401,6 +413,7 @@ impl Controller {
         let history = self.services.history.entries(character);
         let routes = crate::ai::routes(
             &self.config,
+            self.services.memory.facts(character),
             history,
             &current,
         );
@@ -411,6 +424,20 @@ impl Controller {
             routes,
             character,
         ));
+    }
+
+    /// Whether the character could start talking right now without cutting anything off.
+    fn can_start_turn(&self) -> bool {
+        self.popup.is_none()
+            && self.menu == Menu::Main
+            && self.poem.is_none()
+            && !self.is_checking_api()
+            && match self.phase {
+                Phase::Idle | Phase::AwaitingChoice => true,
+                // Not while the user is typing something.
+                Phase::AwaitingInput => self.chat_input.text().is_empty(),
+                _ => false,
+            }
     }
 
     /// Takes in streamed lines and, at the end, the finished reply.
@@ -456,7 +483,7 @@ impl Controller {
                 if reply.lines.len() > self.script.len() {
                     self.script.extend_from_slice(&reply.lines[self.script.len()..]);
                 }
-                self.services.history.append(self.config.character, reply.history_entry);
+                self.keep(reply.history_entry, &reply.remember, &reply.forget);
                 if self.config.character.has_casual_outfit() {
                     self.look.style = reply.style;
                 }
@@ -505,7 +532,7 @@ impl Controller {
             }
         };
 
-        self.services.history.append(self.config.character, reply.history_entry);
+        self.keep(reply.history_entry, &reply.remember, &reply.forget);
         self.look.style = if self.config.character.has_casual_outfit() {
             reply.style
         } else {
@@ -542,6 +569,13 @@ impl Controller {
         self.dialogue.finish();
         self.end_turn();
         self.input_mode_switchable = self.phase != Phase::Idle;
+    }
+
+    /// Stores a reply and what the character learnt from the exchange.
+    fn keep(&mut self, entry: ChatEntry, remember: &[String], forget: &[usize]) {
+        let character = self.config.character;
+        self.services.history.append(character, entry);
+        self.services.memory.update(character, remember, forget);
     }
 
     /// Starts playing `lines` from the first one.
@@ -691,7 +725,7 @@ impl Controller {
             }
             Phase::AwaitingChoice => {
                 self.show_choice_prompt();
-                self.input_mode_switchable = true;
+                self.input_mode_switchable = self.poem.is_none();
             }
             Phase::AwaitingInput => self.input_mode_switchable = true,
             Phase::AwaitingSettingsInput => {}
@@ -753,6 +787,7 @@ impl Controller {
         self.recovering_from_error = false;
         self.text_input = None;
         self.choice = None;
+        self.poem = None;
 
         self.dialogue.clear();
         self.look = Look::new(self.config.character);
@@ -896,6 +931,7 @@ mod tests {
         let services = Services {
             config_store,
             history: Box::new(JsonHistoryRepository::open(dir.join("history.json"))),
+            memory: MemoryStore::open(dir.join("memories.json")),
             ai: AiClient::new(waker.clone()).unwrap(),
             presence: PresenceService::new(),
             updater: Updater::new(dir.join("updater.exe"), dir.to_path_buf()),
@@ -957,5 +993,46 @@ mod tests {
         c.pending_reply = None;
         c.on_reply(Err(AiError::Stalled));
         assert_eq!(c.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn the_poem_game_sends_the_picked_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, requests) = failing_server();
+        let mut c = controller(dir.path(), url);
+
+        // Stopping goes back to the conversation.
+        c.start_poem();
+        assert!(!c.can_start_turn(), "nothing interrupts the game");
+        c.pick_choice(0);
+        c.pick_choice(5);
+        assert_eq!((c.phase, c.script.len()), (Phase::AwaitingInput, 1));
+        assert!(c.poem.is_none() && c.choice.is_none() && c.can_start_turn());
+
+        c.start_poem();
+        let mut picked = Vec::new();
+        while let Some(choice) = &c.choice {
+            picked.push(choice.options[0].clone());
+            c.pick_choice(0);
+        }
+        assert_eq!(c.phase, Phase::Thinking);
+        assert!(requests.recv().unwrap().contains(&picked.join(", ")));
+        picked.sort();
+        picked.dedup();
+        assert_eq!(picked.len(), 8, "no word is offered again");
+    }
+
+    #[test]
+    fn learns_facts_that_outlast_a_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = controller(dir.path(), String::new());
+        let reply = |json: &str| crate::ai::response::parse_reply(json, Character::Yuri).unwrap();
+
+        c.on_reply(Ok(reply(
+            r#"{"interactions":[{"saying":"Oh."}],"actions":[],"remember":["Likes tea."]}"#,
+        )));
+        assert_eq!(c.services.memory.facts(Character::Yuri), ["Likes tea."]);
+        c.reset_fully(false);
+        assert_eq!(c.services.memory.facts(Character::Yuri).len(), 1, "a reset keeps them");
     }
 }

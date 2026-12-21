@@ -31,6 +31,8 @@ pub enum Interaction {
         index: usize,
     },
     CustomMessage(String),
+    /// The user picked words for a poem (DDLC's poem game).
+    Poem(Vec<String>),
 }
 
 impl Interaction {
@@ -44,6 +46,13 @@ impl Interaction {
                 format!("{user}: \"{text}\" (Choice {index})")
             }
             Interaction::CustomMessage(text) => format!("{user}: \"{text}\""),
+            Interaction::Poem(words) => format!(
+                "{user} plays the poem game and picks these words: {}. {name} writes a \
+                 poem in her own style using all of them, as long as it wants to be: each verse \
+                 is one narration saying of at most 3 short lines. Then she tells {user} how \
+                 she feels about the words they chose.",
+                words.join(", ")
+            ),
         }
     }
 

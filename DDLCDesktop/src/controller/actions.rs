@@ -1,5 +1,6 @@
 //! What each textbox button does.
 
+use super::PopupKind;
 use super::Controller;
 use super::menu::ButtonAction;
 use crate::character::Character;
@@ -76,6 +77,12 @@ impl Controller {
                 self.update_presence(false);
                 self.save_config();
             }
+            A::StartPoem => self.start_poem(),
+            A::ForgetMemories => self.show_popup(
+                "Make every character forget what they remember about you? The chat history stays.",
+                &["Forget", "Cancel"],
+                PopupKind::ConfirmForget,
+            ),
             A::ToggleWindowControl => {
                 self.config.enable_window_controls = !self.config.enable_window_controls;
                 self.save_config();

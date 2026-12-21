@@ -22,6 +22,9 @@ pub struct Reply {
     pub lines: Vec<Line>,
     pub style: Style,
     pub actions: Vec<String>,
+    /// New lasting facts about the user, and the numbers of remembered ones to drop.
+    pub remember: Vec<String>,
+    pub forget: Vec<usize>,
     /// Condensed form stored in the chat history.
     pub history_entry: ChatEntry,
     /// It broke off before its end.
@@ -33,6 +36,8 @@ impl Reply {
     pub fn continue_with(&mut self, rest: Reply) {
         self.lines.extend(rest.lines);
         self.style = rest.style;
+        self.remember.extend(rest.remember);
+        self.forget.extend(rest.forget);
         self.actions = rest.actions;
         self.cut_off = rest.cut_off;
         if let (
@@ -207,6 +212,9 @@ pub fn item_lines(item: &Value, character: Character) -> Vec<Line> {
 /// Splits `text` into pages of at most `max` characters, between sentences where it can
 /// and between words otherwise. Quoted speech stays quoted on every page.
 pub fn pages(text: &str, max: usize) -> Vec<String> {
+    if text.trim().contains('\n') {
+        return verse_pages(text, max);
+    }
     if text.chars().count() <= max {
         return vec![text.to_string()];
     }
@@ -252,6 +260,34 @@ pub fn pages(text: &str, max: usize) -> Vec<String> {
     }
     if quoted {
         out = out.into_iter().map(|p| format!("\"{p}\"")).collect();
+    }
+    out
+}
+
+/// [`pages`] for text with line breaks of its own, like a poem: at most three rows each.
+fn verse_pages(text: &str, max: usize) -> Vec<String> {
+    let row_chars = (max / 3).max(1);
+    let text = text.trim();
+    let quoted = text.len() >= 2 && text.starts_with('"') && text.ends_with('"');
+    let inner = if quoted { &text[1..text.len() - 1] } else { text };
+    let mut out: Vec<String> = Vec::new();
+    let mut rows = 3; // So the first line starts a page.
+    for line in inner.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let need = line.chars().count().div_ceil(row_chars);
+        if need > 3 {
+            out.extend(pages(line, max));
+            rows = 3;
+        } else if rows + need > 3 {
+            out.push(line.to_string());
+            rows = need;
+        } else if let Some(page) = out.last_mut() {
+            page.push('\n');
+            page.push_str(line);
+            rows += need;
+        }
+    }
+    if quoted {
+        out = out.into_iter().map(|page| format!("\"{page}\"")).collect();
     }
     out
 }
@@ -373,10 +409,13 @@ pub fn parse_reply(json_text: &str, character: Character) -> Result<Reply, AiErr
     let list = |key: &str| root.get(key).and_then(Value::as_array).into_iter().flatten();
     let strings = |key| list(key).filter_map(Value::as_str).map(String::from).collect();
     let actions: Vec<String> = strings("actions");
+    let forget = list("forget").filter_map(|n| n.as_u64().map(|n| n as usize)).collect();
 
     Ok(Reply {
         lines,
         style,
+        remember: strings("remember"),
+        forget,
         history_entry: ChatEntry::CharacterResponse {
             timestamp: crate::util::timestamp_now(),
             sayings,
@@ -433,10 +472,11 @@ mod tests {
     fn parses_fenced_reply() {
         let text = r#"```json
         {"interactions":[{"saying":"\"Hi!\"","expression":"joyful","pose":"one_hand_hip","new_x":40,"new_scale":-1}],
-         "style":"casual","actions":["Wave","Leave"]}
+         "style":"casual","actions":["Wave","Leave"],"remember":["Likes tea."],"forget":[2]}
         ```"#;
         let reply = interpret(&body(text), Character::Monika).unwrap().unwrap();
         assert_eq!(reply.lines.len(), 1);
+        assert_eq!((reply.remember.as_slice(), reply.forget.as_slice()), (["Likes tea.".to_string()].as_slice(), [2].as_slice()));
         let line = &reply.lines[0];
         assert_eq!(line.expression, "k");
         assert_eq!(
@@ -554,5 +594,14 @@ mod tests {
     fn garbage_content_requests_retry() {
         assert_eq!(interpret(&body("I am not JSON"), Character::Yuri), Ok(None));
         assert_eq!(interpret(&body("{\"nope\":1}"), Character::Yuri), Ok(None));
+    }
+
+    #[test]
+    fn verses_keep_their_lines_and_fit() {
+        assert_eq!(pages("\"a\nb\n\nc\nd\"", 190), ["\"a\nb\nc\"", "\"d\""]);
+        // A long line takes up more than one row.
+        let long = "x".repeat(100);
+        assert_eq!(pages(&format!("{long}\nb\nc"), 190), [format!("{long}\nb"), "c".into()]);
+        assert_eq!(pages("one line\n", 190), ["one line\n"]);
     }
 }

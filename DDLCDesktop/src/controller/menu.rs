@@ -64,6 +64,8 @@ pub enum ButtonAction {
     ToggleRichPresence,
     ToggleRichPresenceCharacter,
     ToggleWindowControl,
+    StartPoem,
+    ForgetMemories,
     ToggleCheckUpdatesOnStart,
     TogglePrereleases,
     CheckForUpdatesNow,
@@ -144,14 +146,18 @@ impl Controller {
                     A::ToggleInputMode,
                 );
                 input_mode.enabled = self.input_mode_switchable;
-                vec![
+                let mut buttons = vec![
                     button("Close", A::Close),
                     toggle("Auto: ", self.auto_mode, A::ToggleAuto),
                     button("Reset", A::Reset),
                     input_mode,
                     button("Music", A::Open(P::Music)),
                     button("Settings", A::Open(P::Root)),
-                ]
+                ];
+                let mut poem = button("Poem", A::StartPoem);
+                poem.enabled = self.can_start_turn();
+                buttons.insert(3, poem);
+                buttons
             }
             Menu::Settings(P::Root) => vec![
                 button("Application", A::Open(P::Application)),
@@ -285,6 +291,7 @@ impl Controller {
                 button("Name", A::Edit(InputField::UserName)),
                 button("Pronouns", A::Edit(InputField::Pronouns)),
                 button("Language", A::Edit(InputField::Language)),
+                button("Forget memories", A::ForgetMemories),
                 back(P::Root),
             ],
             Menu::Settings(P::Updates) => {
@@ -387,8 +394,12 @@ impl Controller {
                 cfg.character
             )),
             SettingsPage::User => Some(format!(
-                "User name: {} | Language: {}\nPronouns: {}\nChoose an option...",
-                cfg.user_name, cfg.language, cfg.pronouns
+                "User name: {} | Language: {}\nPronouns: {} | {} remembers {} things about you\nChoose an option...",
+                cfg.user_name,
+                cfg.language,
+                cfg.pronouns,
+                cfg.character,
+                self.services.memory.facts(cfg.character).len()
             )),
             SettingsPage::Updates => Some(if self.services.updater.is_installed() {
                 format!("Installed version: {}\nChoose an option...", crate::VERSION)

@@ -5,8 +5,10 @@
 //! for SQLite) without touching the conversation logic.
 
 mod json;
+mod memory;
 
 pub use json::JsonHistoryRepository;
+pub use memory::MemoryStore;
 
 use crate::character::Character;
 
