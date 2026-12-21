@@ -24,6 +24,20 @@ pub struct Profile {
 
 pub const DEFAULT_EXPRESSION: &str = "a";
 pub const DEFAULT_POSE: &str = "1";
+/// Yuri turned aside, playing with her hair: one image for the whole body instead of two
+/// halves, and only the heads from [`turned_head`] fit it.
+pub const TURNED_POSE: &str = "3";
+
+/// The head drawn from the side that comes closest to an expression.
+pub fn turned_head(expression: &str) -> &'static str {
+    match expression {
+        "c" | "d" | "e2" | "m" | "u" | "y1" | "y3" | "y5" => "e2", // blushing, smiling
+        "c2" | "s" | "w" | "y6" => "c2",                         // hiding her face
+        "d2" | "e" | "f" | "j" | "n" | "p" | "q" | "t" | "y2" | "y4" => "d2", // nervous
+        "b2" | "g" | "h" | "k" | "l" | "o" | "r" | "v" | "y7" => "b2", // eyes elsewhere
+        _ => "a2",
+    }
+}
 
 impl Profile {
     /// Sprite code for an expression name, falling back to the default expression.
@@ -145,7 +159,7 @@ static YURI: Profile = Profile {
         e("breathe_eyes_closed_2", "l"),
         e("smile_eyes_closed", "m"),
         e("nervous", "n"),
-        hidden("nervous_look_away", "o"),
+        e("nervous_look_away", "o"),
         e("distraught", "p"),
         e("nervous_laugh", "q"),
         e("angry_serious", "r"),
@@ -166,6 +180,7 @@ static YURI: Profile = Profile {
         p("neutral", "1", "1"),
         p("one_arm_at_chest", "1", "2"),
         p("chest_hand_fidget", "2", "2"),
+        p("turned_aside_playing_with_hair", TURNED_POSE, TURNED_POSE),
     ],
 };
 
@@ -269,8 +284,8 @@ mod tests {
             profile(Character::Yuri).expression_list(),
             "[smile,open_smile,warm_smile,joyful,ooh,amazed,serious,serious_open_slightly,\
              eyes_dilated_open,serious_smile,serious_open_wide,breathe_eyes_closed,\
-             breathe_eyes_closed_2,smile_eyes_closed,nervous,distraught,nervous_laugh,\
-             angry_serious,relieved,nervous_breath,soft_smile,hesitant_worry,relieved_breath,\
+             breathe_eyes_closed_2,smile_eyes_closed,nervous,nervous_look_away,distraught,\
+             nervous_laugh,angry_serious,relieved,nervous_breath,soft_smile,hesitant_worry,relieved_breath,\
              obsessive_eyes_joy,obsessive_nervous,obsessive_manic_delight,obsessive_ooh,\
              overjoyed,soft_hesitation,obsessive_angry]"
         );

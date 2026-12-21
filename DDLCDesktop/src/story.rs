@@ -50,6 +50,43 @@ fn lines(items: &[(&str, &str, &str, &str)]) -> Vec<Line> {
         .collect()
 }
 
+/// What a character says when no model can answer. Each asks for another try, as that is
+/// all there is to do.
+pub fn offline(character: Character) -> Line {
+    let all: [(&str, &str, &str, &str); 5] = match character {
+        Character::Monika => [
+            ("\"Ahaha... sorry, my mind went completely blank for a second. Could you try me again in a minute?\"", "n", "1", "1"),
+            ("\"Hmm. Something between us feels a little slow right now. Give it a moment, okay?\"", "o", "1", "2"),
+            ("\"I had the perfect thing to say, and it slipped away. Ask me again in a bit?\"", "l", "1", "1"),
+            ("\"It's so quiet in here all of a sudden... Don't go anywhere. I just need a minute.\"", "m", "1", "1"),
+            ("Monika taps her chin, searching for words that won't come yet.", "f", "2", "1"),
+        ],
+        Character::Yuri => [
+            ("\"I... I'm sorry. My thoughts scattered before I could put them into words. Could you give me a minute?\"", "n", "2", "2"),
+            ("\"It's strangely quiet in my head, like a page nobody has written on yet. Please, try me again in a little while.\"", "k", "1", "1"),
+            ("\"S-sorry, I lost my train of thought. It wasn't you, I promise. Could you say that again in a moment?\"", "o", "1", "2"),
+            ("\"May I pour myself some tea first? I'll have an answer for you in a minute. I just... need to gather myself.\"", "u", "1", "2"),
+            ("Yuri opens her mouth to answer, then looks away, winding a strand of hair around her finger.", "n", "3", "3"),
+        ],
+        Character::Natsuki => [
+            ("\"Ugh, I totally had something for that! Just... give me a minute, okay?\"", "g", "1", "2"),
+            ("\"Don't look at me like that! My brain's taking a break. Ask me again in a bit.\"", "r", "2", "2"),
+            ("\"H-hold on. I spaced out for a second. Say that again in a minute?\"", "u", "1", "1"),
+            ("\"I'm not ignoring you, dummy. I just need a sec to think!\"", "f", "2", "1"),
+            ("Natsuki puts her hands on her hips and frowns at nothing, clearly waiting for a word to come back to her.", "s", "2", "2"),
+        ],
+        Character::Sayori => [
+            ("\"Ehehe... I totally forgot what I was going to say! Can you ask me again in a minute?\"", "l", "1", "1"),
+            ("\"Uuu, my head's full of clouds right now. Give me a little bit, okay?\"", "p", "1", "1"),
+            ("\"Wait, wait, I almost had it! ...Nope. Try me again in a minute?\"", "g", "2", "2"),
+            ("\"Sorry! I think I need a snack before my brain works again. Just a minute!\"", "x", "1", "2"),
+            ("Sayori tilts her head, smiling while she tries to remember what she wanted to say.", "l", "1", "1"),
+        ],
+    };
+    let (saying, expression, left, right) = all[crate::util::random_below(5) as usize];
+    Line::new(saying, expression, left, right)
+}
+
 /// Shown before anything else on first run, as Team Salvato's IP guidelines require of
 /// fan works: not affiliated, finish the original first, and where to get it.
 const DISCLAIMER: [(&str, &str, &str, &str); 2] = [

@@ -8,13 +8,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::ai::response::Style;
-use crate::character::profile::{DEFAULT_EXPRESSION, DEFAULT_POSE};
+use crate::character::profile::{DEFAULT_EXPRESSION, DEFAULT_POSE, TURNED_POSE, turned_head};
 use crate::controller::Look;
 
 pub struct CharacterSprites {
-    pub body_left: PathBuf,
-    pub body_right: PathBuf,
-    pub head: PathBuf,
+    /// Stacked from the bottom up: the body (one image or two halves), then the head.
+    pub layers: Vec<PathBuf>,
 }
 
 pub struct SpriteResolver {
@@ -71,6 +70,14 @@ impl SpriteResolver {
         let dir = self.images.join(look.character.key());
         let casual = look.style == Style::Casual;
 
+        if look.pose_left == TURNED_POSE {
+            let body = dir.join(if casual { "3b.png" } else { "3.png" });
+            let head = dir.join(format!("{}.png", turned_head(&look.expression)));
+            if self.exists(&body) && self.exists(&head) {
+                return CharacterSprites { layers: vec![body, head] };
+            }
+        }
+
         let mut body = |pose: &str, side: &str| {
             let mut candidates = Vec::new();
             if casual {
@@ -88,10 +95,6 @@ impl SpriteResolver {
             dir.join(format!("{DEFAULT_EXPRESSION}.png")),
         ]);
 
-        CharacterSprites {
-            body_left,
-            body_right,
-            head,
-        }
+        CharacterSprites { layers: vec![body_left, body_right, head] }
     }
 }

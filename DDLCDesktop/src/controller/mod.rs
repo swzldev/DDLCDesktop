@@ -146,6 +146,8 @@ pub struct Controller {
     /// an answer.
     reach_out_at: std::time::Instant,
     unanswered: u32,
+    /// A message that didn't get through, for the text field to start with.
+    draft: String,
     /// Words picked so far while the poem game is on.
     poem: Option<Vec<String>>,
     /// When a conversation turn last started, or the window came back.
@@ -229,6 +231,7 @@ impl Controller {
             visitor: None,
             reach_out_at: std::time::Instant::now() + reach_out_delay(0),
             unanswered: 0,
+            draft: String::new(),
             poem: None,
             last_activity: std::time::Instant::now(),
             window_visible: true,
@@ -667,21 +670,19 @@ impl Controller {
         }
     }
 
-    /// Nobody could answer for now: take the turn back and carry on as before. What nobody
-    /// asked for is just tried again later.
+    /// Nobody could answer for now: take the turn back and carry on as before. The character
+    /// covers for it, unless nobody asked: then it is just tried again later.
     fn turn_failed(&mut self, turn: Interaction, interrupted: Vec<Line>) {
         self.services.history.remove_last(self.config.character);
-        self.script = interrupted;
-        self.resume_last_line();
         if turn.unprompted() {
+            self.script = interrupted;
+            self.resume_last_line();
             return;
         }
         if let Interaction::CustomMessage(text) = turn {
-            self.chat_input.set_text(&text);
+            self.draft = text;
         }
-        self.show_message(
-            "All the AI models are busy right now. Nothing is lost: try again in a minute.",
-        );
+        self.play_script(vec![story::offline(self.config.character)]);
     }
 
     /// Back to the user, with the last line said on screen again.
@@ -843,7 +844,7 @@ impl Controller {
 
     fn await_input(&mut self) {
         self.choice = None;
-        self.chat_input.set_text("");
+        self.chat_input.set_text(&std::mem::take(&mut self.draft));
         self.phase = Phase::AwaitingInput;
     }
 
@@ -930,6 +931,7 @@ impl Controller {
         self.choice = None;
         self.poem = None;
         self.visitor = None;
+        self.draft.clear();
 
         self.dialogue.clear();
         self.look = Look::new(self.config.character);
@@ -1138,18 +1140,24 @@ mod tests {
         c.begin_think(Interaction::CustomMessage("Hi there".into()));
         c.pending_reply = None;
         c.on_reply(Err(AiError::Stalled));
-        assert_eq!((c.phase, c.script.len()), (Phase::AwaitingInput, 1));
+        // She covers for it in character, then the message is there to send again.
+        assert_eq!((c.phase, c.script.len()), (Phase::Talking, 1));
+        assert_eq!(c.look.character, Character::Yuri);
+        assert!(c.popup.is_none() && !c.recovering_from_error);
+        c.click();
+        c.click();
+        assert_eq!(c.phase, Phase::AwaitingInput);
         assert_eq!(c.chat_input.text(), "Hi there");
         assert!(c.services.history.entries(Character::Yuri).is_empty());
-        assert!(c.popup.is_some() && !c.recovering_from_error);
 
         // The greeting too: a click tries again.
-        c.popup = None;
         c.reset();
         c.needs_awake = false;
         c.begin_think(Interaction::WindowOpen);
         c.pending_reply = None;
         c.on_reply(Err(AiError::Stalled));
+        c.click();
+        c.click();
         assert_eq!(c.phase, Phase::Idle);
     }
 

@@ -536,14 +536,14 @@ mod tests {
     fn a_visitor_speaks_with_her_own_looks() {
         let reply = parse_reply(
             r#"{"interactions":[
-                {"speaker":"Yuri","saying":"\"Oh.\"","expression":"nervous","pose":"chest_hand_fidget","new_x":20},
+                {"speaker":"Yuri","saying":"\"Oh.\"","expression":"nervous","pose":"turned_aside_playing_with_hair","new_x":20},
                 {"speaker":"Natsuki","saying":"\"Hey!\"","expression":"smartass","pose":"hands_on_hips","new_x":20}
             ]}"#,
             Character::Yuri,
         )
         .unwrap();
         let [yuri, natsuki] = reply.lines.as_slice() else { panic!() };
-        assert_eq!((yuri.speaker, yuri.pose_left.as_str(), yuri.new_x), (None, "2", Some(20)));
+        assert_eq!((yuri.speaker, yuri.pose_left.as_str(), yuri.new_x), (None, "3", Some(20)));
         assert_eq!(natsuki.speaker, Some(Character::Natsuki));
         assert_eq!((natsuki.expression.as_str(), natsuki.pose_left.as_str()), ("y", "2"));
         assert_eq!(natsuki.new_x, None, "the window is Yuri's");

@@ -163,9 +163,9 @@ pub fn build_frame(controller: &Controller, ctx: FrameContext<'_>) -> (Frame, Hi
     let mut person = |look: &Look, x: f32, brightness: f32| {
         // One image, like the game's sprites: both body halves and the head, stacked at
         // full size, then scaled.
-        let sprites = ctx.sprites.character(look);
-        SpriteItem::new(sprites.body_left, Placement::FitWidth { x, y: 0.0 })
-            .with_layers(vec![sprites.body_right, sprites.head])
+        let mut layers = ctx.sprites.character(look).layers;
+        SpriteItem::new(layers.remove(0), Placement::FitWidth { x, y: 0.0 })
+            .with_layers(layers)
             .with_brightness(brightness)
     };
     let mut base = match controller.visitor() {
