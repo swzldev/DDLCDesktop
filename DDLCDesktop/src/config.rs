@@ -195,7 +195,7 @@ impl Config {
             |key: &str, def: &str| get(key).and_then(Value::as_str).unwrap_or(def).to_string();
         let int_or = |key: &str, def: i64| get(key).and_then(Value::as_i64).unwrap_or(def);
 
-        Self {
+        let mut config = Self {
             // older builds wrote "run_on_boot" but read "start_on_boot"; accept both
             run_on_boot: get("run_on_boot")
                 .or_else(|| get("start_on_boot"))
@@ -229,7 +229,7 @@ impl Config {
             max_tokens: int_or("max_tokens", d.max_tokens.into()).clamp(0, u32::MAX.into()) as u32,
             gemini_key: d.gemini_key,
             groq_key: d.groq_key,
-            quiet_mode: bool_or("quiet_mode", d.quiet_mode),
+            quiet_mode: false, // Below: it depends on the model.
             pronouns: str_or("pronouns", &d.pronouns),
             user_name: str_or("user_name", &d.user_name),
             language: str_or("language", &d.language),
@@ -246,7 +246,15 @@ impl Config {
             check_updates_on_start: bool_or("check_updates_on_start", d.check_updates_on_start),
             include_prereleases: bool_or("include_prereleases", d.include_prereleases),
             disclaimer_shown: bool_or("disclaimer_shown", d.disclaimer_shown),
-        }
+        };
+        // Nobody should pay for messages they didn't ask for, unless they turn this off.
+        config.quiet_mode = bool_or("quiet_mode", !config.uses_free_model());
+        config
+    }
+
+    /// Whether chatting costs nothing: a free OpenRouter model is chosen.
+    pub fn uses_free_model(&self) -> bool {
+        self.api == ApiProvider::OpenRouter && self.model.ends_with(":free")
     }
 
     /// The JSON for `config.json`. Leaves out the API key, which [`ConfigStore`] keeps
@@ -563,6 +571,15 @@ mod tests {
         assert_eq!(cfg.character, Character::Yuri);
         assert!(cfg.run_on_boot);
         assert_eq!(cfg.max_tokens, Config::default().max_tokens);
+    }
+
+    #[test]
+    fn quiet_by_default_where_messages_cost_money() {
+        let quiet = |json| Config::from_json(&json).quiet_mode;
+        assert!(!quiet(json!({ "model": "a/b:free" })));
+        assert!(quiet(json!({ "model": "a/b" })));
+        assert!(quiet(json!({ "api": "openai", "model": "gpt" })));
+        assert!(!quiet(json!({ "model": "a/b", "quiet_mode": false })));
     }
 
     #[test]

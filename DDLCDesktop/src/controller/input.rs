@@ -284,6 +284,7 @@ impl Controller {
             InputField::ApiMode => match ApiProvider::parse(&value) {
                 Some(api) => {
                     self.config.api = api;
+                    self.config.quiet_mode |= !self.config.uses_free_model();
                     if api == ApiProvider::Custom && self.config.custom_endpoint.trim().is_empty() {
                         self.show_message(
                             "Your custom endpoint is empty. It must be set for custom mode to work.",

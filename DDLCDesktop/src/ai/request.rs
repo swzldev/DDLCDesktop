@@ -16,6 +16,8 @@ const HISTORY_STEP: usize = 20;
 /// How much of the conversation is sent, in characters (~50,000 tokens): room for months of
 /// chat within what the free models can read.
 const HISTORY_CHARS: usize = 200_000;
+/// The same where it costs money or has to fit a local model (~6,000 tokens).
+const MODEST_HISTORY_CHARS: usize = 24_000;
 
 /// OpenRouter's router that picks any free model able to take the request: the last
 /// resort, as free models come and go and are often rate-limited upstream.
@@ -67,8 +69,8 @@ impl ApiFormat {
     }
 }
 
-/// Where and how to send a request.
-#[derive(Debug, Clone)]
+/// Where and how to send a request. No `Debug`: the key must not end up in a log.
+#[derive(Clone)]
 pub struct Endpoint {
     pub url: String,
     pub api_key: String,
@@ -114,6 +116,8 @@ pub struct RequestContext {
     pub max_tokens: u32,
     pub history_size: u32,
     pub format: ApiFormat,
+    /// How much of the conversation fits, in characters.
+    pub history_chars: usize,
     /// OpenRouter's own fields (reasoning effort) are added.
     pub openrouter: bool,
     /// Lasting facts about the user, oldest first.
@@ -134,6 +138,7 @@ impl RequestContext {
             model: config.model.clone(),
             max_tokens: config.max_tokens,
             history_size: config.message_history_size,
+            history_chars: if config.uses_free_model() { HISTORY_CHARS } else { MODEST_HISTORY_CHARS },
             format: Endpoint::from_config(config).format,
             openrouter: config.api == ApiProvider::OpenRouter,
             memories: Vec::new(),
@@ -148,7 +153,7 @@ impl RequestContext {
     pub fn build_payload(&self, history: &[ChatEntry], current: &ChatEntry) -> Value {
         let total = history.len();
         let oldest = total.saturating_sub(self.history_size as usize);
-        let mut room = HISTORY_CHARS;
+        let mut room = self.history_chars;
         let fitting = history[oldest..].iter().rev().take_while(|entry| {
             let size = self.format_entry(entry).len();
             let fits = size <= room;
@@ -270,7 +275,7 @@ pub fn routes(
     };
     let on_openrouter = config.api == ApiProvider::OpenRouter;
     let chosen = &config.model;
-    let free = on_openrouter && chosen.ends_with(":free");
+    let free = config.uses_free_model();
     let backups: &[&str] = if free { &FREE_CHAT } else { &[] };
     let route = |endpoint: Endpoint, model: &str| {
         let google = endpoint.url == GEMINI_URL;
@@ -319,7 +324,7 @@ pub fn routes(
 
 /// The online services a message may go to.
 pub fn services(config: &Config) -> Vec<Endpoint> {
-    let own = Some(Endpoint::from_config(config)).filter(|_| config.api != ApiProvider::Custom);
+    let own = (config.api != ApiProvider::Custom).then(|| Endpoint::from_config(config));
     let gemini = (!config.gemini_key.is_empty()).then(|| Endpoint::gemini(config));
     let groq = (!config.groq_key.is_empty()).then(|| Endpoint::groq(config));
     [own, gemini, groq].into_iter().flatten().collect()
@@ -472,6 +477,7 @@ mod tests {
             model: "m".into(),
             max_tokens: 0,
             history_size,
+            history_chars: HISTORY_CHARS,
             format: ApiFormat::Responses,
             openrouter: false,
             memories: Vec::new(),
@@ -594,6 +600,10 @@ mod tests {
         let text = ctx(10_000).build_payload(&history, &user(999)).to_string();
         assert!(text.len() < HISTORY_CHARS + 20_000);
         assert!(!text.contains(" a59 ") && text.contains(" a99 "));
+        // Paid and local models get less.
+        let paid = Config { model: "openai/gpt".into(), ..Config::default() };
+        let text = RequestContext::from_config(&paid).build_payload(&history, &user(999));
+        assert!(text.to_string().len() < MODEST_HISTORY_CHARS + 20_000);
     }
 
     #[test]

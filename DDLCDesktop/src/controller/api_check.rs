@@ -196,7 +196,10 @@ impl Controller {
                 return;
             }
             CheckTarget::Key => self.config.api_key = value,
-            CheckTarget::Model => self.config.model = value,
+            CheckTarget::Model => {
+                self.config.model = value;
+                self.config.quiet_mode |= !self.config.uses_free_model();
+            }
             CheckTarget::GeminiKey | CheckTarget::GroqKey => {
                 self.restore_after_check(target);
                 self.set_extra_key(target, value);

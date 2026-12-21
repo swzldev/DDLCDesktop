@@ -290,7 +290,7 @@ pub fn claim_single_instance() -> Option<Box<dyn Fn() + Send>> {
         let event = CreateEventW(ptr::null(), 0, 0, name.as_ptr());
         if event.is_null() {
             log::warn!("Couldn't check for another copy: {}", std::io::Error::last_os_error());
-            return Some(Box::new(|| std::thread::park()));
+            return Some(Box::new(std::thread::park));
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             SetEvent(event);

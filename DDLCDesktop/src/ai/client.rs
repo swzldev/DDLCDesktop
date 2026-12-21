@@ -157,7 +157,10 @@ impl AiClient {
                 if let Ok(reply) = &mut result {
                     finish(&http, &learned, &routes, character, &mut sink, reply).await;
                 }
-                watch_resting(http, learned, &routes);
+                // A model on its own is asked in any case.
+                if routes.len() > 1 {
+                    watch_resting(http, learned, &routes);
+                }
                 result
             },
             || Err(AiError::Transport("The request was interrupted.".into())),
@@ -727,6 +730,8 @@ async fn post(
     }
 
     let mut deadline = tokio::time::Instant::now() + patience;
+    // Even a model that keeps thinking has to start its answer at some point.
+    let latest = tokio::time::Instant::now() + patience.max(REQUEST_TIMEOUT);
     let mut response = tokio::time::timeout_at(deadline, request.send())
         .await
         .map_err(|_| AiError::Stalled)?
@@ -764,18 +769,20 @@ async fn post(
             Err(e) => return Err(transport_error(e)),
         };
         pending.extend_from_slice(&chunk);
-        let written = reply.text.len();
+        let (written, thought) = (reply.text.len(), reply.thoughts);
         while let Some(end) = pending.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = pending.drain(..=end).collect();
             reply.on_sse_line(&String::from_utf8_lossy(&line), sink);
         }
-        // Keep-alives arrive from a stuck model too: only text counts.
+        // Keep-alives arrive from a stuck model too: only text and thinking count.
         if reply.text.len() > written {
             if let Some(writing) = &sink.writing {
                 writing.store(true, Ordering::Relaxed);
             }
             // It has started: a pause now is no reason to cut it off mid-sentence.
             deadline = tokio::time::Instant::now() + patience.max(MID_REPLY_TIMEOUT);
+        } else if reply.thoughts > thought {
+            deadline = deadline.max((tokio::time::Instant::now() + patience).min(latest));
         }
     }
     // The last line may come without a line break.
@@ -788,6 +795,8 @@ struct StreamedReply {
     character: Character,
     text: String,
     model: Option<String>,
+    /// How many pieces of its thinking the model has streamed before the answer.
+    thoughts: usize,
     /// Why the model stopped. `None` if the stream just ended.
     finish: Option<String>,
     /// Anything in the stream that isn't an event: Google breaks off with a bare error.
@@ -804,6 +813,7 @@ impl StreamedReply {
             character,
             text: String::new(),
             model: None,
+            thoughts: 0,
             finish: None,
             stray: String::new(),
             spoke: false,
@@ -856,6 +866,14 @@ impl StreamedReply {
         });
         if let Some(delta) = delta {
             self.text.push_str(delta);
+        }
+        let chat = &event["choices"][0]["delta"];
+        let thinks = |key: &str| chat[key].as_str().is_some_and(|thought| !thought.is_empty());
+        if (kind.starts_with("response.reasoning") && kind.ends_with(".delta"))
+            || thinks("reasoning")
+            || thinks("reasoning_content")
+        {
+            self.thoughts += 1;
         }
         if let Some(reason) = event["choices"][0]["finish_reason"].as_str() {
             self.finish = Some(reason.to_string());
@@ -1152,6 +1170,44 @@ mod tests {
 
         let (result, _) = send(&[(a, "broken"), (a, "broken")]);
         assert!(matches!(result, Err(AiError::Api(_))));
+    }
+
+    #[test]
+    fn a_thinking_model_is_not_a_silent_one() {
+        let think = [
+            json!({ "type": "response.reasoning_text.delta", "delta": "Hm" }),
+            json!({ "choices": [{ "delta": { "reasoning": "Hm" } }] }),
+            json!({ "choices": [{ "delta": { "content": "", "reasoning_content": "Hm" } }] }),
+        ];
+        let answer = json!({ "choices": [{ "delta": { "content": r#"{"interactions":[{"saying":"Hi"}]}"# } }] });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut stream = listener.incoming().next().unwrap().unwrap();
+            let _ = stream.read(&mut [0; 65536]).unwrap();
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            stream.write_all(head.as_bytes()).unwrap();
+            // Longer than a silent model gets, with less than that between the pieces.
+            for event in think {
+                std::thread::sleep(STALL_TIMEOUT / 2);
+                stream.write_all(format!("data: {event}\n\n").as_bytes()).unwrap();
+            }
+            stream.write_all(format!("data: {answer}\n\n").as_bytes()).unwrap();
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(run_request(
+            &reqwest::Client::new(),
+            &SharedLearned::default(),
+            &Endpoint::new(url, ""),
+            &json!({ "model": "m", "messages": [] }),
+            Character::Yuri,
+            &mut LineSink::none(),
+            STALL_TIMEOUT,
+        ));
+        assert_eq!(result.unwrap().lines[0].saying, "Hi");
     }
 
     #[test]
