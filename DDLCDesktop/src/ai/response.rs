@@ -127,19 +127,13 @@ pub fn answered_by(body: &str) -> Option<String> {
     value["model"].as_str().map(String::from)
 }
 
-/// Rescues a reply cut off mid-JSON: keeps every complete interaction and closes the
-/// JSON after the last one. Style and actions are lost; the sayings are what matter.
+/// Rescues a reply cut off mid-JSON, or with a mistake in it: keeps every interaction that
+/// can be read. Style and actions are lost; the sayings are what matter.
 fn salvage(text: &str, character: Character) -> Option<Reply> {
-    let start = text.find('{')?;
-    let text = &text[start..];
-    // Each `}` may end an interaction; try from the last one backwards.
-    text.rmatch_indices('}')
-        .take(64)
-        .find_map(|(end, _)| {
-            let candidate = format!("{}]}}", &text[..=end]);
-            parse_reply(&candidate, character).ok()
-        })
-        .filter(|reply| !reply.lines.is_empty())
+    // The same way they were found while streaming, so it matches what was on screen.
+    let interactions = InteractionScanner::default().feed(text);
+    let json = serde_json::json!({ "interactions": interactions }).to_string();
+    parse_reply(&json, character).ok().filter(|reply| !reply.lines.is_empty())
 }
 
 /// Strips anything (e.g. markdown code fences) around the outermost JSON object.
@@ -571,6 +565,15 @@ mod tests {
         assert_eq!(sayings.len(), 3);
         let cut = json!({ "status": "incomplete", "output": [] }).to_string();
         assert!(truncated(&cut));
+    }
+
+    #[test]
+    fn a_broken_line_does_not_take_the_others_with_it() {
+        let text = "{\"interactions\":[{\"saying\":\"One.\"},{\"saying\":\"T\nwo.\"},\
+                    {\"saying\":\"Three.\"}],\"actions\":[]}";
+        let reply = interpret(&body(text), Character::Yuri).unwrap().unwrap();
+        let said: Vec<_> = reply.lines.iter().map(|line| line.saying.as_str()).collect();
+        assert_eq!(said, ["One.", "Three."]);
     }
 
     #[test]

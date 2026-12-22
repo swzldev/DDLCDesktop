@@ -69,9 +69,10 @@ impl InputMode {
     }
 }
 
-/// Google's free models, best first. Used with a Gemini key.
+/// Google's free models. Used with a Gemini key. The first answers by far the most often; the
+/// others only allow 20 free requests a day.
 pub const GEMINI_MODELS: [&str; 3] =
-    ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"];
+    ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"];
 
 pub const MIN_AUTO_SPEED: i32 = 1;
 pub const MAX_AUTO_SPEED: i32 = 5;

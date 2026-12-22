@@ -172,6 +172,14 @@ impl RequestContext {
 
         let mut system =
             prompts::system_prompt(self.character, &self.preset, &self.pronouns, &self.language);
+        // What stays the same comes first: services reuse their work on an unchanged start.
+        if recent_start > start {
+            system.push_str("\n\nConversation so far:\n");
+            for entry in &history[start..recent_start] {
+                system.push_str(&self.format_entry(entry));
+                system.push('\n');
+            }
+        }
         if !self.memories.is_empty() {
             system.push_str(&format!("\n\n{} remembers about the user:\n", self.character.name()));
             for (i, fact) in self.memories.iter().enumerate() {
@@ -180,13 +188,6 @@ impl RequestContext {
         }
         if let Some(visitor) = self.visitor {
             system.push_str(&prompts::visit_prompt(self.character, visitor));
-        }
-        if recent_start > start {
-            system.push_str("\n\nConversation so far:\n");
-            for entry in &history[start..recent_start] {
-                system.push_str(&self.format_entry(entry));
-                system.push('\n');
-            }
         }
 
         let mut messages = vec![json!({ "role": "system", "content": system })];

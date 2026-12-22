@@ -294,6 +294,14 @@ fn asleep(learned: &SharedLearned, payload: &Value) -> bool {
     })
 }
 
+/// Whether `payload`'s model is out for longer than a busy spell, such as for the day.
+fn out_for_long(learned: &SharedLearned, payload: &Value) -> bool {
+    learned.lock().is_ok_and(|l| {
+        let rest = payload["model"].as_str().and_then(|m| l.resting.get(m));
+        rest.is_some_and(|(until, _)| Instant::now() + STALL_COOLDOWN < *until)
+    })
+}
+
 /// Leaves `payload`'s model out for a while after `error`, if waiting may help it.
 fn rest(learned: &SharedLearned, payload: &Value, error: &AiError) {
     let (Ok(mut l), Some(model)) = (learned.lock(), payload["model"].as_str()) else {
@@ -319,14 +327,14 @@ struct Contender {
 }
 
 /// How long `payload`'s model gets before the next one is asked as well: about twice what it
-/// took last time, but at most `usual`. One that is known to be slower gets the least.
+/// took last time, but at most twice `usual`. One that is known to be slower gets the least.
 fn head_start_for(learned: &SharedLearned, payload: &Value, usual: Duration) -> Duration {
     let least = MIN_HEAD_START.min(usual);
     let pace = learned.lock().ok().and_then(|l| l.pace.get(payload["model"].as_str()?).copied());
     match pace {
         None => usual,
         Some(pace) if pace > usual * 2 => least,
-        Some(pace) => (pace * 2).clamp(least, usual),
+        Some(pace) => (pace * 2).clamp(least, usual * 2),
     }
 }
 
@@ -401,7 +409,7 @@ async fn run_routes(
             let winner = running.swap_remove(winner);
             for loser in running {
                 loser.task.abort();
-                note_pace(learned, &routes[loser.route].1, loser.started.elapsed());
+                note_beaten(learned, &routes[loser.route].1, loser.started.elapsed());
                 if loser.started.elapsed() > SLOW {
                     rest(learned, &routes[loser.route].1, &AiError::Stalled);
                 }
@@ -418,10 +426,6 @@ async fn run_routes(
                 winner.lines.try_iter().for_each(|line| sink.send(line));
                 match finished {
                     Some(Some(Ok((route, result)))) if route == winner.route => {
-                        if matches!(&result, Ok(Reply { cut_off: true, .. })) {
-                            // Somebody else should finish it.
-                            rest(learned, model, &AiError::Api("[code 503]".into()));
-                        }
                         return result;
                     }
                     Some(None) => return Err(last_error),
@@ -464,6 +468,9 @@ async fn run_routes(
             let too_early = payload["model"] == FREE_ROUTER
                 && round + 1 < ROUNDS
                 && (!busy.is_empty() || !running.is_empty());
+            if !nothing_awake && out_for_long(learned, payload) {
+                continue; // Asking again a moment later won't help.
+            }
             if too_early || (round == 0 && !nothing_awake && asleep(learned, payload)) {
                 busy.push(route);
                 continue;
@@ -543,6 +550,17 @@ fn note_pace(learned: &SharedLearned, payload: &Value, time: Duration) {
     }
 }
 
+/// Another model was quicker, `time` after this one was asked: it takes at least that long.
+fn note_beaten(learned: &SharedLearned, payload: &Value, time: Duration) {
+    if let (Ok(mut l), Some(model)) = (learned.lock(), payload["model"].as_str()) {
+        // One it isn't known for says too little: it may only just have been asked.
+        l.pace.entry(model.into()).and_modify(|pace| *pace = time.max(*pace));
+        if time > SLOW {
+            l.pace.insert(model.into(), time);
+        }
+    }
+}
+
 /// `payload`'s model works (again).
 fn wake_up(learned: &SharedLearned, payload: &Value) {
     if let (Ok(mut l), Some(model)) = (learned.lock(), payload["model"].as_str()) {
@@ -579,7 +597,9 @@ fn watch_resting(http: reqwest::Client, learned: SharedLearned, routes: &[(Endpo
 async fn ping_resting(http: &reqwest::Client, learned: &SharedLearned) {
     let resting: Vec<(String, Endpoint)> = learned.lock().map_or(Vec::new(), |l| {
         let out = |model: &String| l.resting.get(model).is_some_and(|(t, _)| Instant::now() < *t);
-        let in_use = l.in_use.iter().filter(|(model, _)| out(model));
+        // Two of Google's allow 20 requests a day: too few to spend on pings.
+        let scarce = |model: &str| crate::config::GEMINI_MODELS[1..].contains(&model);
+        let in_use = l.in_use.iter().filter(|(model, _)| out(model) && !scarce(model));
         in_use.map(|(model, endpoint)| (model.clone(), endpoint.clone())).collect()
     });
     let mut pings = JoinSet::new();
@@ -1253,7 +1273,7 @@ mod tests {
         assert_eq!(start(None), 2000);
         assert_eq!(start(Some(100)), 700);
         assert_eq!(start(Some(800)), 1600);
-        assert_eq!(start(Some(3000)), 2000);
+        assert_eq!(start(Some(3000)), 4000);
         assert_eq!(start(Some(9000)), 700, "known to be slow");
     }
 
