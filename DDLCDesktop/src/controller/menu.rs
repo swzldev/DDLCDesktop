@@ -280,11 +280,18 @@ impl Controller {
                 ),
                 back(P::Root),
             ],
-            Menu::Settings(P::BackupKeys) => vec![
-                button("Gemini key", A::Edit(InputField::GeminiKey)),
-                button("Groq key", A::Edit(InputField::GroqKey)),
-                back(P::Api),
-            ],
+            Menu::Settings(P::BackupKeys) => {
+                let mut buttons = vec![
+                    button("Gemini key", A::Edit(InputField::GeminiKey)),
+                    button("Groq key", A::Edit(InputField::GroqKey)),
+                ];
+                // One check at a time: another would replace the one that is running.
+                for b in &mut buttons {
+                    b.enabled = !self.is_checking_api();
+                }
+                buttons.push(back(P::Api));
+                buttons
+            }
             Menu::Settings(P::CharacterSwitch) => Character::ALL
                 .into_iter()
                 .map(|c| button(c.name(), A::SwitchCharacter(c)))

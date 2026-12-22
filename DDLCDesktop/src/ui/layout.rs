@@ -216,10 +216,14 @@ pub fn choice_column(heights: &[f32], width: f32) -> Vec<LabelBox> {
 /// Marks cut-off text at either end of a scrolled text field.
 pub const ELLIPSIS: &str = "…";
 
+/// Characters without a space after which a field may be cut in the middle of a word.
+const LONG_RUN: usize = 20;
+
 /// The part of a long edited `text` to show so it fits the textbox: `start..end` (byte
 /// offsets at word boundaries) around the caret. `fits` says whether a candidate (with
 /// its ellipses) fits. Without the caret near the end, the end is cut too.
 pub fn visible_window(text: &str, caret: usize, mut fits: impl FnMut(&str) -> bool) -> (usize, usize) {
+    use unicode_segmentation::UnicodeSegmentation;
     if fits(text) {
         return (0, text.len());
     }
@@ -232,8 +236,16 @@ pub fn visible_window(text: &str, caret: usize, mut fits: impl FnMut(&str) -> bo
     let mut starts = vec![0];
     let mut ends = Vec::new();
     let mut prev_space = false;
-    for (i, c) in text.char_indices() {
-        let space = c.is_whitespace();
+    // A long run without spaces (a link, Chinese or Japanese) may be cut inside as well.
+    let mut run = 0;
+    for (i, c) in text.grapheme_indices(true) {
+        let space = c.chars().all(char::is_whitespace);
+        run = if space { 0 } else { run + 1 };
+        if run > LONG_RUN {
+            starts.push(i);
+            ends.push(i);
+            run = 1;
+        }
         if prev_space && !space {
             starts.push(i);
         }
@@ -261,6 +273,16 @@ pub fn visible_window(text: &str, caret: usize, mut fits: impl FnMut(&str) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_without_spaces_scrolls_too() {
+        let text = "\u{6587}".repeat(300);
+        let fits = |s: &str| s.chars().count() <= 100;
+        for caret in [0, 450, text.len()] {
+            let (start, end) = visible_window(&text, caret, fits);
+            assert!((start..=end).contains(&caret) && end - start <= 300, "{start}..{end}");
+        }
+    }
 
     #[test]
     fn long_input_scrolls_to_the_caret() {

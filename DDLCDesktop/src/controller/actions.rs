@@ -20,7 +20,14 @@ impl Controller {
             A::Quit => self.close(),
             A::SkipSetup => self.offer_skip_setup(),
             A::ToggleAuto => self.auto_mode = !self.auto_mode,
-            A::Reset => self.reset_fully(false),
+            A::Reset => self.show_popup(
+                &format!(
+                    "Start over? {} will forget your conversation so far.",
+                    self.config.character
+                ),
+                &["Yes", "No"],
+                PopupKind::ConfirmReset,
+            ),
             A::ToggleInputMode => self.toggle_input_mode(),
             A::Open(page) => self.open_settings(page),
             A::BackToMain => self.show_main_menu(),

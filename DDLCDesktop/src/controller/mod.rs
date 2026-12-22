@@ -77,6 +77,7 @@ pub enum PopupKind {
     UpdateFailed,
     ConfirmPreset(String),
     ConfirmForget,
+    ConfirmReset,
     /// Offered after a scripted line: open the Discord server, then carry on.
     JoinDiscord,
     /// "Skip setup" was pressed: confirm it.
@@ -375,11 +376,16 @@ impl Controller {
                     self.open_settings(SettingsPage::User);
                 }
             }
+            PopupKind::ConfirmReset => {
+                if yes {
+                    self.reset_fully();
+                }
+            }
             PopupKind::ConfirmPreset(preset) => {
                 if yes {
                     self.config.behaviour_preset = preset;
                     self.save_config();
-                    self.reset_fully(false);
+                    self.reset_fully();
                 }
             }
         }
@@ -501,7 +507,7 @@ impl Controller {
             && match self.phase {
                 Phase::Idle | Phase::AwaitingChoice => true,
                 // Not while the user is typing something.
-                Phase::AwaitingInput => self.chat_input.text().is_empty(),
+                Phase::AwaitingInput => self.chat_input.view().text.is_empty(),
                 // Her last line is still on screen, or she was closed while talking.
                 Phase::Talking => {
                     let said = self.line_index + 1 >= self.script.len() && !self.dialogue.is_typing();
@@ -655,11 +661,15 @@ impl Controller {
                 // A local server that can't be reached is for the user to start.
                 let temporary = e.is_temporary()
                     && !(self.config.api == ApiProvider::Custom && matches!(e, AiError::Transport(_)));
-                if let Some((turn, script)) = self.interrupted_turn.take()
-                    && (turn.unprompted() || temporary)
-                {
-                    self.turn_failed(turn, script);
-                    return;
+                if let Some((turn, script)) = self.interrupted_turn.take() {
+                    if turn.unprompted() || temporary {
+                        self.turn_failed(turn, script);
+                        return;
+                    }
+                    self.services.history.remove_last(self.config.character);
+                    if let Interaction::CustomMessage(text) = turn {
+                        self.draft = text;
+                    }
                 }
                 self.handle_error(&e.to_string());
                 return;
@@ -697,6 +707,11 @@ impl Controller {
     fn turn_failed(&mut self, turn: Interaction, interrupted: Vec<Line>) {
         self.services.history.remove_last(self.config.character);
         if turn.unprompted() {
+            // She never said anything, so she wasn't ignored either.
+            self.unanswered = self.unanswered.saturating_sub(1);
+            let now = std::time::Instant::now();
+            self.reach_out_at = now + reach_out_delay(self.unanswered);
+            self.visit_at = self.visit_at.min(now + visit_delay(self.unanswered));
             self.script = interrupted;
             self.resume_last_line();
             return;
@@ -948,12 +963,14 @@ impl Controller {
         self.script.clear();
         self.actions.clear();
         self.line_index = 0;
-        self.recovering_from_error = false;
+        // After an error the message that caused it goes back in the text field.
+        if !std::mem::take(&mut self.recovering_from_error) {
+            self.draft.clear();
+        }
         self.text_input = None;
         self.choice = None;
         self.poem = None;
         self.visitor = None;
-        self.draft.clear();
 
         self.dialogue.clear();
         self.look = Look::new(self.config.character);
@@ -966,12 +983,8 @@ impl Controller {
     }
 
     /// Restarts the conversation and forgets the history.
-    fn reset_fully(&mut self, all_characters: bool) {
-        if all_characters {
-            self.services.history.clear_all();
-        } else {
-            self.services.history.clear_channel(self.config.character);
-        }
+    fn reset_fully(&mut self) {
+        self.services.history.clear_channel(self.config.character);
         self.reset();
     }
 
@@ -1238,6 +1251,67 @@ mod tests {
     }
 
     #[test]
+    fn nothing_typed_or_said_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = controller(dir.path(), String::new());
+        let entries = |c: &Controller| c.services.history.entries(Character::Yuri).len();
+
+        // An error that won't pass: the message is back in the field after the reset.
+        c.begin_think(Interaction::CustomMessage("Hello there".into()));
+        c.pending_reply = None;
+        c.on_reply(Err(AiError::Api("[code 401]".into())));
+        assert!(c.recovering_from_error);
+        assert_eq!(entries(&c), 0, "the unanswered message is taken back");
+        c.reset();
+        assert_eq!(c.draft, "Hello there");
+        c.reset();
+        assert_eq!(c.draft, "", "but not for good");
+
+        // Starting over asks first.
+        c.needs_awake = false;
+        let hello = ChatEntry::user_action("Hello");
+        c.services.history.append(Character::Yuri, hello);
+        c.press(ButtonAction::Reset);
+        c.answer_popup(1);
+        assert_eq!(entries(&c), 1);
+
+        // Setting the app up again keeps the conversations.
+        c.in_setup = true;
+        c.skip_setup();
+        assert_eq!(entries(&c), 1);
+
+        c.press(ButtonAction::Reset);
+        c.answer_popup(0);
+        assert_eq!(entries(&c), 0);
+    }
+
+    #[test]
+    fn a_failed_check_does_not_strand_the_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = controller(dir.path(), String::new());
+        c.begin_think(Interaction::Click);
+        let target = super::api_check::CheckTarget::Model;
+        c.answer_failed_check(FailedCheck { target, value: "x".into(), unknown: false }, 0);
+        assert_eq!(c.phase, Phase::AwaitingSettingsInput);
+        assert!(matches!(c.menu, Menu::Settings(_)), "the conversation waits meanwhile");
+        c.cancel_input();
+        assert!(c.phase == Phase::Thinking && c.pending_reply.is_some());
+    }
+
+    #[test]
+    fn a_failed_visit_is_not_the_users_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = controller(dir.path(), String::new());
+        c.unanswered = 1;
+        c.visit_at = Instant::now() + Duration::from_secs(120 * 60);
+        c.begin_think(Interaction::Visit(Character::Sayori));
+        c.pending_reply = None;
+        c.on_reply(Err(AiError::Stalled));
+        assert_eq!(c.unanswered, 0);
+        assert!(c.visit_at <= Instant::now() + Duration::from_secs(60 * 60));
+    }
+
+    #[test]
     fn nothing_moves_behind_a_popup() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = controller(dir.path(), String::new());
@@ -1337,7 +1411,7 @@ mod tests {
             r#"{"interactions":[{"saying":"Oh."}],"actions":[],"remember":["Likes tea."]}"#,
         )));
         assert_eq!(c.services.memory.facts(Character::Yuri), ["Likes tea."]);
-        c.reset_fully(false);
+        c.reset_fully();
         assert_eq!(c.services.memory.facts(Character::Yuri).len(), 1, "a reset keeps them");
 
         c.needs_awake = false;

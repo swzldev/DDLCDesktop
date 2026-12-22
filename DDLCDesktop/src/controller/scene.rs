@@ -225,6 +225,7 @@ impl Stage {
         if self.area == area {
             return;
         }
+        let standing = self.y + self.size as i32 == self.area.top + self.area.height;
         self.area = area;
         self.size = self.size.min(self.max_size() as u32);
         const VISIBLE: i32 = 40;
@@ -233,7 +234,7 @@ impl Stage {
             || self.x > area.left + area.width - VISIBLE
             || self.y + size < area.top + VISIBLE
             || self.y > area.top + area.height - VISIBLE;
-        if off_screen {
+        if off_screen || standing {
             self.stand_at(self.x);
         }
     }

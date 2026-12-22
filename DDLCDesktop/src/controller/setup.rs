@@ -55,7 +55,7 @@ impl Controller {
                 // it was the start of the setup
                 self.config.disclaimer_shown = true;
                 self.save_config();
-                self.reset_fully(true);
+                self.reset();
             }
         }
     }
@@ -85,7 +85,7 @@ impl Controller {
             self.config.disclaimer_shown = true;
         }
         self.save_config();
-        self.reset_fully(true);
+        self.reset();
     }
 
     /// Shows the disclaimer on its own, for installs set up before it existed.

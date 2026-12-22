@@ -53,9 +53,9 @@ pub(super) struct ApiCheck {
 /// value may still be fine and can be saved anyway.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedCheck {
-    target: CheckTarget,
-    value: String,
-    unknown: bool,
+    pub(super) target: CheckTarget,
+    pub(super) value: String,
+    pub(super) unknown: bool,
 }
 
 impl Controller {
@@ -178,6 +178,15 @@ impl Controller {
 
     /// The user answered the popup for a check that didn't pass.
     pub(super) fn answer_failed_check(&mut self, failed: FailedCheck, index: usize) {
+        // The user may have gone back to the conversation meanwhile, which can't carry on
+        // behind a prompt.
+        match failed.target {
+            CheckTarget::SetupKey => {}
+            CheckTarget::Key | CheckTarget::Model => self.open_settings(SettingsPage::Api),
+            CheckTarget::GeminiKey | CheckTarget::GroqKey => {
+                self.open_settings(SettingsPage::BackupKeys);
+            }
+        }
         match index {
             0 => self.begin_text_input_with(failed.target.field(), &failed.value),
             1 if failed.unknown => self.save_checked(failed.target, failed.value, false),

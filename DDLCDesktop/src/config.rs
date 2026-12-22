@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::character::Character;
 use crate::secrets::{self, Keyring, SecretStore};
-use crate::util::write_json_atomic;
+use crate::util::{read_if_exists, write_json_atomic};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiProvider {
@@ -356,13 +356,19 @@ impl ConfigStore {
 
     /// Loads the config, falling back to defaults if the file is missing or corrupt.
     pub fn load(&self) -> Config {
-        let value = match std::fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str::<Value>(&text).unwrap_or_else(|e| {
-                log::warn!("config.json is not valid JSON ({e}); using defaults");
-                Value::Null
-            }),
-            Err(_) => Value::Null,
-        };
+        let read = read_if_exists(&self.path).map_err(|e| e.to_string());
+        let parsed = read.and_then(|text| match text {
+            // Notepad may have put a byte order mark in front.
+            Some(text) => serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'))
+                .map_err(|e| e.to_string()),
+            None => Ok(Value::Null),
+        });
+        let value = parsed.unwrap_or_else(|e| {
+            log::warn!("config.json can't be used ({e}); using defaults");
+            // The next save replaces it: keep what the user had.
+            let _ = std::fs::copy(&self.path, self.path.with_extension("json.bak"));
+            Value::Null
+        });
         let mut config = Config::from_json(&value);
         config.gemini_key = self.gemini_secrets.get().ok().flatten().unwrap_or_default();
         config.groq_key = self.groq_secrets.get().ok().flatten().unwrap_or_default();

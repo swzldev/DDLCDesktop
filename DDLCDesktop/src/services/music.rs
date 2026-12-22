@@ -200,14 +200,23 @@ impl MusicPlayer {
         finished
     }
 
-    /// Starts track `index` from its beginning, whether or not music was paused.
+    /// Starts track `index` from its beginning, whether or not music was paused. One that
+    /// can't be played is skipped.
     fn start(&mut self, index: usize) {
         self.player = None;
-        let Some(track) = self.tracks.get(index) else {
-            return;
-        };
-        self.current = index;
-        let Some(mixer) = &self.mixer else { return };
+        self.current = index.min(self.tracks.len().saturating_sub(1));
+        let Some(mixer) = self.mixer.clone() else { return };
+        for offset in 0..self.tracks.len() {
+            let index = (index + offset) % self.tracks.len();
+            if self.load(index, &mixer) {
+                self.current = index;
+                return;
+            }
+        }
+    }
+
+    fn load(&mut self, index: usize, mixer: &Mixer) -> bool {
+        let track = &self.tracks[index];
         let source = match File::open(&track.path)
             .map_err(anyhow::Error::from)
             .and_then(|file| Ok(Decoder::try_from(file)?))
@@ -215,7 +224,7 @@ impl MusicPlayer {
             Ok(source) => source,
             Err(e) => {
                 log::warn!("Failed to play {}: {e}", track.path.display());
-                return;
+                return false;
             }
         };
         let player = Player::connect_new(mixer);
@@ -223,6 +232,7 @@ impl MusicPlayer {
         player.append(source);
         log::info!("Now playing: {}", track.name);
         self.player = Some(player);
+        true
     }
 
     /// A random track other than the current one (xorshift; nothing here needs better).
