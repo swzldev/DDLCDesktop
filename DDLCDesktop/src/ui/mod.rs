@@ -164,7 +164,7 @@ pub fn build_frame(controller: &Controller, ctx: FrameContext<'_>) -> (Frame, Hi
         // One image, like the game's sprites: both body halves and the head, stacked at
         // full size, then scaled.
         let mut layers = ctx.sprites.character(look).layers;
-        SpriteItem::new(layers.remove(0), Placement::FitWidth { x, y: 0.0 })
+        SpriteItem::new(layers.remove(0).0, Placement::FitWidth { x, y: 0.0 })
             .with_layers(layers)
             .with_brightness(brightness)
     };

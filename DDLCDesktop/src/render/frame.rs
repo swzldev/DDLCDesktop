@@ -73,6 +73,9 @@ impl Borders {
     }
 }
 
+/// An image stacked on a sprite, and how far it is moved right and down.
+pub type Layer = (PathBuf, (i64, i64));
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpriteItem {
     pub path: PathBuf,
@@ -82,7 +85,7 @@ pub struct SpriteItem {
     /// Images of the same size stacked on top of `path` before it is scaled, like the
     /// game builds its character sprites. Scaling the pieces one by one would leave thin
     /// see-through seams where they meet.
-    pub layers: Vec<PathBuf>,
+    pub layers: Vec<Layer>,
 }
 
 impl SpriteItem {
@@ -96,7 +99,7 @@ impl SpriteItem {
     }
 
     /// The same sprite with `layers` stacked on top (see [`SpriteItem::layers`]).
-    pub fn with_layers(mut self, layers: Vec<PathBuf>) -> Self {
+    pub fn with_layers(mut self, layers: Vec<Layer>) -> Self {
         self.layers = layers;
         self
     }

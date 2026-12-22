@@ -12,7 +12,7 @@ use image::RgbaImage;
 use image::imageops::{self, FilterType};
 use tiny_skia::{IntSize, Pixmap};
 
-use super::frame::Borders;
+use super::frame::{Borders, Layer};
 
 /// A resampled image: source path, target size and nine-slice borders (source and target).
 type ScaledKey = (PathBuf, u32, u32, Borders, Borders);
@@ -64,18 +64,18 @@ impl SpriteCache {
             .clone()
     }
 
-    /// `layers` stacked on top of `base`, all at their top-left corner and full size, then
+    /// `layers` stacked on top of `base`, each moved by its offset, at full size, then
     /// resampled like [`SpriteCache::scaled`].
     pub fn stacked(
         &mut self,
         base: &Path,
-        layers: &[PathBuf],
+        layers: &[Layer],
         width: u32,
         height: u32,
     ) -> Option<Arc<Pixmap>> {
         let mut key = base.as_os_str().to_owned();
-        for layer in layers {
-            key.push("|");
+        for (layer, (x, y)) in layers {
+            key.push(format!("|{x},{y}|"));
             key.push(layer);
         }
         let key = (PathBuf::from(key), width, height, Borders::NONE, Borders::NONE);
@@ -88,9 +88,9 @@ impl SpriteCache {
         }
 
         let mut image = (*self.original(base)?).clone();
-        for layer in layers {
+        for (layer, (x, y)) in layers {
             if let Some(layer) = self.original(layer) {
-                imageops::overlay(&mut image, &*layer, 0, 0);
+                imageops::overlay(&mut image, &*layer, *x, *y);
             }
         }
         if self.composites.len() >= MAX_COMPOSITES {
@@ -242,11 +242,11 @@ mod tests {
             RgbaImage::from_pixel(4, 4, Rgba([i as u8, 0, 0, 255])).save(file(i)).unwrap();
         }
         let mut cache = SpriteCache::default();
-        let first = cache.stacked(&file(0), &[file(1)], 2, 2).unwrap();
+        let first = cache.stacked(&file(0), &[(file(1), (0, 0))], 2, 2).unwrap();
         assert_eq!(first.data()[0], 1, "the layer is on top");
         assert!(cache.original(&dir.path().join("missing.png")).is_none());
         for i in 2..40 {
-            cache.stacked(&file(0), &[file(i)], 2, 2).unwrap();
+            cache.stacked(&file(0), &[(file(i), (0, 0))], 2, 2).unwrap();
         }
         assert!(cache.originals.len() <= MAX_ORIGINALS && cache.composites.len() <= MAX_COMPOSITES);
         assert!(cache.originals.contains_key(&dir.path().join("missing.png")));
@@ -256,7 +256,7 @@ mod tests {
         cache.originals.clear();
         cache.composites.clear();
         std::fs::remove_file(file(0)).unwrap();
-        assert!(Arc::ptr_eq(&first, &cache.stacked(&file(0), &[file(1)], 2, 2).unwrap()));
+        assert!(Arc::ptr_eq(&first, &cache.stacked(&file(0), &[(file(1), (0, 0))], 2, 2).unwrap()));
         assert_eq!(cache.size(&file(0)), Some((4, 4)));
     }
 
