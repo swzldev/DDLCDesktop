@@ -146,6 +146,8 @@ pub struct Controller {
     /// an answer.
     reach_out_at: std::time::Instant,
     unanswered: u32,
+    /// When the next visitor comes: talking to her doesn't put it off.
+    visit_at: std::time::Instant,
     /// A message that didn't get through, for the text field to start with.
     draft: String,
     /// Words picked so far while the poem game is on.
@@ -177,13 +179,19 @@ const START_AFTER_LINES: usize = 2;
 
 /// She doesn't speak up on her own this soon after anything was said.
 const PAUSE_BEFORE_REACHING_OUT: std::time::Duration = std::time::Duration::from_secs(180);
-/// One in this many times she speaks up, somebody visits instead.
-const VISIT_CHANCE: u64 = 4;
+/// Nobody walks in this soon after a turn began: there must be time to read the reply.
+const PAUSE_BEFORE_VISIT: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// How long until she speaks up on her own: 20 to 60 minutes, doubled each time she got no
 /// answer (up to 8 times as long).
 fn reach_out_delay(unanswered: u32) -> std::time::Duration {
     let minutes = (20 + crate::util::random_below(41)) << unanswered.min(3);
+    std::time::Duration::from_secs(minutes * 60)
+}
+
+/// How long until the next visitor: 30 to 60 minutes, doubled like [`reach_out_delay`].
+fn visit_delay(unanswered: u32) -> std::time::Duration {
+    let minutes = (30 + crate::util::random_below(31)) << unanswered.min(3);
     std::time::Duration::from_secs(minutes * 60)
 }
 
@@ -231,6 +239,7 @@ impl Controller {
             visitor: None,
             reach_out_at: std::time::Instant::now() + reach_out_delay(0),
             unanswered: 0,
+            visit_at: std::time::Instant::now() + visit_delay(0),
             draft: String::new(),
             poem: None,
             last_activity: std::time::Instant::now(),
@@ -449,8 +458,10 @@ impl Controller {
         let interrupted = std::mem::take(&mut self.script);
         let visitor = interaction.visitor();
         self.visitor = None;
-        if !interaction.unprompted() {
+        if !interaction.unprompted() && self.unanswered > 0 {
             self.unanswered = 0;
+            // The user is back: no need to wait out the longer pause.
+            self.visit_at = self.visit_at.min(std::time::Instant::now() + visit_delay(0));
         }
         self.reach_out_at = std::time::Instant::now() + reach_out_delay(self.unanswered);
         self.interrupted_turn = Some((interaction.clone(), interrupted));
@@ -506,19 +517,27 @@ impl Controller {
         !self.config.quiet_mode
     }
 
-    /// Starts talking, or has a visitor, after a while without the user saying anything.
+    /// Has a visitor now and then, or starts talking after a while without the user saying
+    /// anything.
     fn maybe_reach_out(&mut self) {
-        if !self.may_speak_up()
-            || std::time::Instant::now() < self.reach_out_at
-            || self.last_activity.elapsed() < PAUSE_BEFORE_REACHING_OUT
+        let now = std::time::Instant::now();
+        let quiet_for = self.last_activity.elapsed();
+        let visit = now >= self.visit_at && quiet_for >= PAUSE_BEFORE_VISIT;
+        let reach_out = now >= self.reach_out_at && quiet_for >= PAUSE_BEFORE_REACHING_OUT;
+        if !(visit || reach_out)
+            || !self.may_speak_up()
             || !self.can_start_turn()
             || !user_is_free()
         {
             return;
         }
         self.unanswered += 1;
-        let visit = crate::util::random_below(VISIT_CHANCE) == 0;
-        let interaction = if visit { self.random_visit() } else { Interaction::ReachOut };
+        let interaction = if visit {
+            self.visit_at = now + visit_delay(self.unanswered);
+            self.random_visit()
+        } else {
+            Interaction::ReachOut
+        };
         log::info!("Speaking up: {interaction:?}");
         self.begin_think(interaction);
     }
@@ -1213,6 +1232,29 @@ mod tests {
         assert!(c.pending_reply.is_none() && c.take_commands().is_empty());
         c.begin_think(Interaction::Click);
         assert_eq!(c.unanswered, 0);
+    }
+
+    #[test]
+    fn chatting_does_not_put_visitors_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = controller(dir.path(), String::new());
+        let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap();
+        let is_visit = |c: &Controller| {
+            matches!(c.interrupted_turn, Some((Interaction::Visit(_), _)))
+        };
+        c.visit_at = ago(1);
+        c.begin_think(Interaction::Click);
+        c.pending_reply = None;
+        c.phase = Phase::AwaitingInput;
+        c.tick(0.0);
+        assert!(!is_visit(&c), "the reply has only just come");
+
+        c.last_activity = ago(60);
+        c.tick(0.0);
+        assert!(is_visit(&c));
+        assert!(c.visit_at > Instant::now() + Duration::from_secs(59 * 60), "less often");
+        c.begin_think(Interaction::Click);
+        assert!(c.visit_at <= Instant::now() + Duration::from_secs(60 * 60), "the user is back");
     }
 
     #[test]
