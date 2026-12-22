@@ -305,10 +305,13 @@ impl Controller {
 
     /// Whether the controller needs to be ticked continuously (vs. only on events).
     pub fn is_animating(&self) -> bool {
+        // A popup holds everything else up, and settings hold up the conversation.
+        let paused = matches!(self.menu, Menu::Settings(_));
         self.needs_awake
-            || self.dialogue.is_typing()
-            || self.phase == Phase::Thinking
-            || (self.auto_mode && self.phase == Phase::Talking)
+            || self.popup.is_none()
+                && (self.dialogue.is_typing()
+                    || !paused && self.phase == Phase::Thinking
+                    || !paused && self.auto_mode && self.phase == Phase::Talking)
     }
 
     // ----------------------------------------------------------------------------------
@@ -1232,6 +1235,18 @@ mod tests {
         assert!(c.pending_reply.is_none() && c.take_commands().is_empty());
         c.begin_think(Interaction::Click);
         assert_eq!(c.unanswered, 0);
+    }
+
+    #[test]
+    fn nothing_moves_behind_a_popup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = controller(dir.path(), String::new());
+        c.begin_think(Interaction::Click);
+        assert!(c.is_animating());
+        c.show_message("Hello");
+        assert!(!c.is_animating());
+        c.popup = None;
+        assert!(c.is_animating());
     }
 
     #[test]

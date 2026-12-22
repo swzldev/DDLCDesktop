@@ -57,6 +57,8 @@ const WHEEL_PIXELS: f64 = 40.0;
 const RESIZE_FIX_INTERVAL: Duration = Duration::from_millis(250);
 /// How often to check for the end of a music track while nothing else is happening.
 const MUSIC_POLL: Duration = Duration::from_millis(500);
+/// How often to check whether she wants to say something on her own; that's minutes apart.
+const SPEAK_UP_POLL: Duration = Duration::from_secs(5);
 
 /// Runs the app. `notice` is shown in a popup once the window is up. `wait_for_show`
 /// returns each time another copy was started and wants this one to show itself.
@@ -286,10 +288,11 @@ impl ApplicationHandler<AppEvent> for App {
         app.idle = !app.controller.is_animating();
         if app.idle && app.visible && app.wrong_size {
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + RESIZE_FIX_INTERVAL));
-        } else if app.idle && (app.controller.is_music_playing() || app.controller.may_speak_up()) {
-            // Wake now and then to start the next track when this one ends, or for her to
-            // do something on her own.
+        } else if app.idle && app.controller.is_music_playing() {
+            // Wake now and then to start the next track when this one ends.
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + MUSIC_POLL));
+        } else if app.idle && app.controller.may_speak_up() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + SPEAK_UP_POLL));
         } else if app.idle {
             event_loop.set_control_flow(ControlFlow::Wait);
         } else {
@@ -334,6 +337,10 @@ impl Running {
             })
         };
 
+        // Reading every installed font takes a while: do it alongside the rest.
+        let fonts = paths.fonts();
+        let renderer = std::thread::spawn(move || Renderer::new(&fonts));
+
         std::fs::create_dir_all(paths.data_dir())?;
         let audio = sound::open_output();
         let mixer = audio.as_ref().map(|a| a.mixer().clone());
@@ -364,7 +371,7 @@ impl Running {
         let mut running = Self {
             window,
             presenter,
-            renderer: Renderer::new(&paths.fonts()),
+            renderer: renderer.join().map_err(|_| anyhow::anyhow!("Failed to load the fonts"))?,
             sounds: SoundPlayer::new(mixer, &paths.ui_sounds()),
             _audio: audio,
             hovered: None,
