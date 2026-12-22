@@ -16,8 +16,8 @@ use std::sync::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::character::Character;
-use crate::secrets::{Keyring, SecretStore};
-use crate::util::write_json_atomic;
+use crate::secrets::{self, Keyring, SecretStore};
+use crate::util::{read_if_exists, write_json_atomic};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiProvider {
@@ -69,6 +69,11 @@ impl InputMode {
     }
 }
 
+/// Google's free models. Used with a Gemini key. The first answers by far the most often; the
+/// others only allow 20 free requests a day.
+pub const GEMINI_MODELS: [&str; 3] =
+    ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"];
+
 pub const MIN_AUTO_SPEED: i32 = 1;
 pub const MAX_AUTO_SPEED: i32 = 5;
 /// Highest UI sound and music volume (percent).
@@ -111,6 +116,15 @@ pub struct Config {
     /// Output token limit. `0` means unlimited.
     pub max_tokens: u32,
 
+    // backups for OpenRouter's free models
+    /// A Gemini API key: with one, Google is asked as well (see `ai::request::routes`).
+    /// Kept in the credential store only (see [`ConfigStore::save_gemini_key`]).
+    pub gemini_key: String,
+    /// A Groq API key: one more service to ask, kept like the Gemini key.
+    pub groq_key: String,
+    /// She only talks when spoken to: no first messages or visitors.
+    pub quiet_mode: bool,
+
     // user
     pub pronouns: String,
     pub user_name: String,
@@ -150,10 +164,13 @@ impl Default for Config {
             rpc_display_current_character: true,
             api: ApiProvider::OpenRouter,
             api_key: String::new(),
-            model: "meta-llama/llama-3.3-70b-instruct".into(),
+            model: "prime-intellect/intellect-4:free".into(),
             custom_endpoint: String::new(),
-            message_history_size: 6,
-            max_tokens: 2000,
+            message_history_size: 10_000, // As much as fits, see `ai::request`.
+            max_tokens: 0,
+            gemini_key: String::new(),
+            groq_key: String::new(),
+            quiet_mode: false,
             pronouns: "he/him".into(),
             user_name: "User".into(),
             language: "English".into(),
@@ -179,7 +196,7 @@ impl Config {
             |key: &str, def: &str| get(key).and_then(Value::as_str).unwrap_or(def).to_string();
         let int_or = |key: &str, def: i64| get(key).and_then(Value::as_i64).unwrap_or(def);
 
-        Self {
+        let mut config = Self {
             // older builds wrote "run_on_boot" but read "start_on_boot"; accept both
             run_on_boot: get("run_on_boot")
                 .or_else(|| get("start_on_boot"))
@@ -211,6 +228,9 @@ impl Config {
             message_history_size: int_or("message_history_size", d.message_history_size.into())
                 .clamp(0, u32::MAX.into()) as u32,
             max_tokens: int_or("max_tokens", d.max_tokens.into()).clamp(0, u32::MAX.into()) as u32,
+            gemini_key: d.gemini_key,
+            groq_key: d.groq_key,
+            quiet_mode: false, // Below: it depends on the model.
             pronouns: str_or("pronouns", &d.pronouns),
             user_name: str_or("user_name", &d.user_name),
             language: str_or("language", &d.language),
@@ -227,7 +247,15 @@ impl Config {
             check_updates_on_start: bool_or("check_updates_on_start", d.check_updates_on_start),
             include_prereleases: bool_or("include_prereleases", d.include_prereleases),
             disclaimer_shown: bool_or("disclaimer_shown", d.disclaimer_shown),
-        }
+        };
+        // Nobody should pay for messages they didn't ask for, unless they turn this off.
+        config.quiet_mode = bool_or("quiet_mode", !config.uses_free_model());
+        config
+    }
+
+    /// Whether chatting costs nothing: a free OpenRouter model is chosen.
+    pub fn uses_free_model(&self) -> bool {
+        self.api == ApiProvider::OpenRouter && self.model.ends_with(":free")
     }
 
     /// The JSON for `config.json`. Leaves out the API key, which [`ConfigStore`] keeps
@@ -256,6 +284,7 @@ impl Config {
         put("custom_endpoint", json!(self.custom_endpoint));
         put("message_history_size", json!(self.message_history_size));
         put("max_tokens", json!(self.max_tokens));
+        put("quiet_mode", json!(self.quiet_mode));
         put("pronouns", json!(self.pronouns));
         put("user_name", json!(self.user_name));
         put("language", json!(self.language));
@@ -281,10 +310,16 @@ impl Config {
 
 const API_KEY: &str = "api_key";
 
+fn store_or_delete(store: &dyn SecretStore, key: &str) -> anyhow::Result<()> {
+    if key.is_empty() { store.delete() } else { store.set(key) }
+}
+
 /// Loads and saves [`Config`] at a fixed path, with the API key in a [`SecretStore`].
 pub struct ConfigStore {
     path: PathBuf,
     secrets: Box<dyn SecretStore>,
+    gemini_secrets: Box<dyn SecretStore>,
+    groq_secrets: Box<dyn SecretStore>,
     /// The API key the secret store holds, as far as we know; `None` if unknown (it
     /// couldn't be read or written). Saves skip the store when the key hasn't changed.
     stored_key: Mutex<Option<String>>,
@@ -292,13 +327,25 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn new(path: PathBuf) -> Self {
-        Self::with_secrets(path, Box::new(Keyring::new()))
+        Self::with_secrets(
+            path,
+            Box::new(Keyring::new(secrets::API_KEY)),
+            Box::new(Keyring::new(secrets::GEMINI_KEY)),
+            Box::new(Keyring::new(secrets::GROQ_KEY)),
+        )
     }
 
-    pub fn with_secrets(path: PathBuf, secrets: Box<dyn SecretStore>) -> Self {
+    pub fn with_secrets(
+        path: PathBuf,
+        secrets: Box<dyn SecretStore>,
+        gemini_secrets: Box<dyn SecretStore>,
+        groq_secrets: Box<dyn SecretStore>,
+    ) -> Self {
         Self {
             path,
             secrets,
+            gemini_secrets,
+            groq_secrets,
             stored_key: Mutex::new(None),
         }
     }
@@ -309,14 +356,22 @@ impl ConfigStore {
 
     /// Loads the config, falling back to defaults if the file is missing or corrupt.
     pub fn load(&self) -> Config {
-        let value = match std::fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str::<Value>(&text).unwrap_or_else(|e| {
-                log::warn!("config.json is not valid JSON ({e}); using defaults");
-                Value::Null
-            }),
-            Err(_) => Value::Null,
-        };
+        let read = read_if_exists(&self.path).map_err(|e| e.to_string());
+        let parsed = read.and_then(|text| match text {
+            // Notepad may have put a byte order mark in front.
+            Some(text) => serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'))
+                .map_err(|e| e.to_string()),
+            None => Ok(Value::Null),
+        });
+        let value = parsed.unwrap_or_else(|e| {
+            log::warn!("config.json can't be used ({e}); using defaults");
+            // The next save replaces it: keep what the user had.
+            let _ = std::fs::copy(&self.path, self.path.with_extension("json.bak"));
+            Value::Null
+        });
         let mut config = Config::from_json(&value);
+        config.gemini_key = self.gemini_secrets.get().ok().flatten().unwrap_or_default();
+        config.groq_key = self.groq_secrets.get().ok().flatten().unwrap_or_default();
 
         let file_key = value.get(API_KEY).and_then(Value::as_str).unwrap_or("");
         if file_key.is_empty() {
@@ -330,6 +385,16 @@ impl ConfigStore {
             }
         }
         config
+    }
+
+    /// Stores the Gemini key, or removes it if empty. It never goes in `config.json`.
+    pub fn save_gemini_key(&self, key: &str) -> anyhow::Result<()> {
+        store_or_delete(&*self.gemini_secrets, key)
+    }
+
+    /// The same for the Groq key.
+    pub fn save_groq_key(&self, key: &str) -> anyhow::Result<()> {
+        store_or_delete(&*self.groq_secrets, key)
     }
 
     pub fn save(&self, config: &Config) {
@@ -419,7 +484,12 @@ mod tests {
     use crate::secrets::testing::{BrokenSecrets, MemorySecrets};
 
     fn store_in(dir: &tempfile::TempDir, secrets: impl SecretStore + 'static) -> ConfigStore {
-        ConfigStore::with_secrets(dir.path().join("config.json"), Box::new(secrets))
+        ConfigStore::with_secrets(
+            dir.path().join("config.json"),
+            Box::new(secrets),
+            Box::new(MemorySecrets::default()),
+            Box::new(MemorySecrets::default()),
+        )
     }
 
     fn file(dir: &tempfile::TempDir) -> Value {
@@ -475,6 +545,26 @@ mod tests {
     }
 
     #[test]
+    fn gemini_key_stays_out_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let gemini = MemorySecrets::default();
+        let store = ConfigStore::with_secrets(
+            dir.path().join("config.json"),
+            Box::new(MemorySecrets::default()),
+            Box::new(gemini.clone()),
+            Box::new(MemorySecrets::default()),
+        );
+        store.save_gemini_key("g-1").unwrap();
+        let config = store.load();
+        assert_eq!(config.gemini_key, "g-1");
+        store.save(&config);
+        assert!(!file(&dir).to_string().contains("g-1"));
+
+        store.save_gemini_key("").unwrap();
+        assert_eq!(*gemini.0.lock().unwrap(), None);
+    }
+
+    #[test]
     fn lenient_loading() {
         let cfg = Config::from_json(&json!({
             "api": "nonsense",
@@ -487,7 +577,16 @@ mod tests {
         assert_eq!(cfg.auto_mode_speed, MAX_AUTO_SPEED);
         assert_eq!(cfg.character, Character::Yuri);
         assert!(cfg.run_on_boot);
-        assert_eq!(cfg.max_tokens, 2000);
+        assert_eq!(cfg.max_tokens, Config::default().max_tokens);
+    }
+
+    #[test]
+    fn quiet_by_default_where_messages_cost_money() {
+        let quiet = |json| Config::from_json(&json).quiet_mode;
+        assert!(!quiet(json!({ "model": "a/b:free" })));
+        assert!(quiet(json!({ "model": "a/b" })));
+        assert!(quiet(json!({ "api": "openai", "model": "gpt" })));
+        assert!(!quiet(json!({ "model": "a/b", "quiet_mode": false })));
     }
 
     #[test]

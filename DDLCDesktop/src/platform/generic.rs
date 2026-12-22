@@ -28,7 +28,7 @@ impl SoftbufferPresenter {
 }
 
 impl Presenter for SoftbufferPresenter {
-    fn present(&mut self, pixels: &Pixmap, geometry: Option<Geometry>) {
+    fn present(&mut self, pixels: &Pixmap, geometry: Option<Geometry>) -> bool {
         if let Some(g) = geometry {
             self.window
                 .set_outer_position(PhysicalPosition::new(g.x, g.y));
@@ -40,14 +40,14 @@ impl Presenter for SoftbufferPresenter {
             NonZeroU32::new(pixels.width()),
             NonZeroU32::new(pixels.height()),
         ) else {
-            return;
+            return false;
         };
         if let Err(e) = self.surface.resize(w, h) {
             log::error!("softbuffer resize failed: {e}");
-            return;
+            return false;
         }
         let Ok(mut buffer) = self.surface.buffer_mut() else {
-            return;
+            return false;
         };
         for (dst, src) in buffer.iter_mut().zip(pixels.data().chunks_exact(4)) {
             // premultiplied ARGB
@@ -58,7 +58,9 @@ impl Presenter for SoftbufferPresenter {
         }
         if let Err(e) = buffer.present() {
             log::error!("softbuffer present failed: {e}");
+            return false;
         }
+        true
     }
 
     fn show(&mut self, focus: bool) {

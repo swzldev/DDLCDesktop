@@ -10,9 +10,9 @@
 
 use serde_json::Value;
 
-use super::client::{AiClient, Pending, post_reply, transport_error};
-use super::response::{api_error, interpret};
-use super::{AiError, Endpoint};
+use super::client::{AiClient, REQUEST_TIMEOUT, LineSink, Pending, run_request, transport_error};
+use super::response::api_error;
+use super::{AiError, Endpoint, Reply};
 use crate::character::Character;
 use crate::config::ApiProvider;
 
@@ -40,6 +40,17 @@ impl AiClient {
         )
     }
 
+    /// Asks OpenRouter how many free requests were made today, and how many are allowed.
+    pub fn free_quota(&self, endpoint: Endpoint) -> Pending<Option<(u64, u64)>> {
+        let http = self.http.clone();
+        let ask = async move {
+            let request = http.get(OPENROUTER_KEY_URL).bearer_auth(&endpoint.api_key);
+            let body = request.send().await.ok()?.text().await.ok()?;
+            parse_quota(&body)
+        };
+        self.spawn(ask, || None)
+    }
+
     /// Checks that the model in `payload` gives a usable reply. `payload` should be a real
     /// request, so the model is tested on what it will actually be asked.
     pub fn check_model(
@@ -50,7 +61,7 @@ impl AiClient {
         character: Character,
     ) -> PendingCheck {
         let http = self.http.clone();
-        let no_schema = self.no_schema.clone();
+        let learned = self.learned.clone();
         self.spawn(
             async move {
                 if endpoint.url.is_empty() {
@@ -64,14 +75,21 @@ impl AiClient {
                             .into(),
                     );
                 }
-                match post_reply(&http, &no_schema, &endpoint, &payload, character).await {
-                    Ok(body) => model_outcome(&body, character),
-                    Err(e) => CheckOutcome::Unknown(e.to_string()),
-                }
+                // The same retries as a real conversation: one cut-off reply isn't a verdict.
+                model_outcome(
+                    run_request(&http, &learned, &endpoint, &payload, character, &mut LineSink::none(), REQUEST_TIMEOUT)
+                        .await,
+                )
             },
             || CheckOutcome::Unknown("The check was interrupted.".into()),
         )
     }
+}
+
+fn parse_quota(body: &str) -> Option<(u64, u64)> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let quota = &value["data"]["free_model_daily_requests"];
+    Some((quota["used"].as_u64()?, quota["limit"].as_u64()?))
 }
 
 async fn run_key_check(
@@ -102,10 +120,12 @@ fn key_check_url(provider: ApiProvider, endpoint_url: &str) -> Option<String> {
     match provider {
         // OpenRouter's model list needs no key, so it can't tell a good key from a bad one.
         ApiProvider::OpenRouter => Some(OPENROUTER_KEY_URL.into()),
-        // OpenAI-compatible servers list their models next to the responses endpoint.
+        // OpenAI-compatible servers list their models next to the reply endpoint.
         ApiProvider::OpenAi | ApiProvider::Custom => {
             let base = endpoint_url.trim().trim_end_matches('/');
-            let base = base.strip_suffix("/responses")?;
+            let base = base
+                .strip_suffix("/responses")
+                .or_else(|| base.strip_suffix("/chat/completions"))?;
             Some(format!("{base}/models"))
         }
     }
@@ -114,7 +134,8 @@ fn key_check_url(provider: ApiProvider, endpoint_url: &str) -> Option<String> {
 fn key_outcome(status: u16, body: &str) -> CheckOutcome {
     match status {
         200..=299 => CheckOutcome::Valid,
-        401 | 403 => {
+        // Google answers a bad key with 400.
+        400 | 401 | 403 => {
             let reason = api_error(body)
                 .filter(|m| !m.starts_with("Invalid JSON"))
                 .unwrap_or_else(|| "The API key was rejected.".into());
@@ -124,15 +145,20 @@ fn key_outcome(status: u16, body: &str) -> CheckOutcome {
     }
 }
 
-fn model_outcome(body: &str, character: Character) -> CheckOutcome {
-    match interpret(body, character) {
-        Ok(Some(_)) => CheckOutcome::Valid,
-        Ok(None) | Err(AiError::Unparseable) => CheckOutcome::Invalid(
+fn model_outcome(result: Result<Reply, AiError>) -> CheckOutcome {
+    match result {
+        Ok(_) => CheckOutcome::Valid,
+        Err(AiError::Unparseable) => CheckOutcome::Invalid(
             "This model doesn't answer in a way DDLC Desktop can understand. \
              Try a different model."
                 .into(),
         ),
-        Err(e) => CheckOutcome::Invalid(format!("This model doesn't work: {e}")),
+        // It exists, it's just busy: no reason to refuse it.
+        Err(e) if e.is_rate_limit() => {
+            CheckOutcome::Unknown("it's busy right now, but it may be fine.".into())
+        }
+        Err(e @ AiError::Api(_)) => CheckOutcome::Invalid(format!("This model doesn't work: {e}")),
+        Err(e) => CheckOutcome::Unknown(e.to_string()),
     }
 }
 
@@ -158,7 +184,18 @@ mod tests {
             key_check_url(ApiProvider::Custom, " http://localhost:1234/v1/responses/ "),
             Some("http://localhost:1234/v1/models".into())
         );
+        assert_eq!(
+            key_check_url(ApiProvider::Custom, "http://localhost:1234/v1/chat/completions"),
+            Some("http://localhost:1234/v1/models".into())
+        );
         assert_eq!(key_check_url(ApiProvider::Custom, "http://host/chat"), None);
+    }
+
+    #[test]
+    fn reads_the_daily_quota() {
+        let body = r#"{"data":{"free_model_daily_requests":{"used":12,"limit":1000,"remaining":988}}}"#;
+        assert_eq!(parse_quota(body), Some((12, 1000)));
+        assert_eq!(parse_quota(r#"{"data":{}}"#), None);
     }
 
     #[test]
@@ -172,26 +209,40 @@ mod tests {
             key_outcome(401, "Unauthorized"),
             CheckOutcome::Invalid("This API key doesn't work: The API key was rejected.".into())
         );
+        // Google's answers to a bad key, for its model list and for a chat request.
+        let google = r#"{"error":{"code":400,"message":"Please pass a valid API key"}}"#;
+        assert!(matches!(key_outcome(400, google), CheckOutcome::Invalid(m) if m.contains("valid API key")));
+        assert!(api_error(&format!("[{google}]")).unwrap().contains("valid API key"));
         assert!(matches!(key_outcome(500, ""), CheckOutcome::Unknown(_)));
+    }
+
+    /// What `run_request` makes of a single body.
+    fn outcome(body: &Value) -> CheckOutcome {
+        let result = super::super::response::interpret(&body.to_string(), Character::Monika)
+            .and_then(|reply| reply.ok_or(AiError::Unparseable));
+        model_outcome(result)
     }
 
     #[test]
     fn model_outcomes() {
-        let error = json!({ "error": { "message": "x is not a valid model ID" } }).to_string();
+        let error = json!({ "error": { "message": "x is not a valid model ID" } });
         assert_eq!(
-            model_outcome(&error, Character::Monika),
+            outcome(&error),
             CheckOutcome::Invalid("This model doesn't work: x is not a valid model ID".into())
         );
         let prose = json!({ "output": [{ "type": "message",
-            "content": [{ "type": "output_text", "text": "Hi there!" }] }] })
-        .to_string();
-        assert!(matches!(
-            model_outcome(&prose, Character::Monika),
-            CheckOutcome::Invalid(_)
-        ));
+            "content": [{ "type": "output_text", "text": "Hi there!" }] }] });
+        assert!(matches!(outcome(&prose), CheckOutcome::Invalid(_)));
         let good = json!({ "output": [{ "type": "message", "content": [{ "type": "output_text",
-            "text": r#"{"interactions":[{"saying":"Hi!","expression":"a","pose":"neutral"}]}"# }] }] })
-        .to_string();
-        assert_eq!(model_outcome(&good, Character::Monika), CheckOutcome::Valid);
+            "text": r#"{"interactions":[{"saying":"Hi!","expression":"a","pose":"neutral"}]}"# }] }] });
+        assert_eq!(outcome(&good), CheckOutcome::Valid);
+        let busy = json!({ "error": { "code": 429, "message": "x is rate-limited",
+            "metadata": { "provider_name": "P" } } });
+        assert!(matches!(outcome(&busy), CheckOutcome::Unknown(_)));
+        // A dropped connection says nothing about the model.
+        assert!(matches!(
+            model_outcome(Err(AiError::Transport("down".into()))),
+            CheckOutcome::Unknown(_)
+        ));
     }
 }

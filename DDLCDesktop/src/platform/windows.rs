@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use winit::window::Window;
 
-use super::{Geometry, Presenter};
+use super::{Area, Geometry, Presenter};
 
 /// A 32-bit top-down DIB section selected into a memory DC.
 struct Surface {
@@ -102,6 +102,8 @@ pub struct LayeredPresenter {
     _window: Arc<Window>,
     hwnd: HWND,
     surface: Option<Surface>,
+    /// The last update failed.
+    failing: bool,
 }
 
 impl LayeredPresenter {
@@ -137,6 +139,7 @@ impl LayeredPresenter {
             _window: window,
             hwnd,
             surface: None,
+            failing: false,
         })
     }
 }
@@ -163,7 +166,7 @@ unsafe extern "system" fn hit_test_proc(
 }
 
 impl Presenter for LayeredPresenter {
-    fn present(&mut self, pixels: &Pixmap, geometry: Option<Geometry>) {
+    fn present(&mut self, pixels: &Pixmap, geometry: Option<Geometry>) -> bool {
         let (w, h) = (pixels.width(), pixels.height());
         if self
             .surface
@@ -174,7 +177,7 @@ impl Presenter for LayeredPresenter {
                 Ok(surface) => Some(surface),
                 Err(e) => {
                     log::error!("Failed to create window surface: {e}");
-                    return;
+                    return false;
                 }
             };
         }
@@ -207,12 +210,15 @@ impl Presenter for LayeredPresenter {
                 ULW_ALPHA,
             )
         };
-        if ok == 0 {
+        // Fails while the desktop is locked, for one: say so once, not every frame.
+        if ok == 0 && !self.failing {
             log::warn!(
                 "UpdateLayeredWindow failed: {}",
                 std::io::Error::last_os_error()
             );
         }
+        self.failing = ok == 0;
+        ok != 0
     }
 
     fn show(&mut self, focus: bool) {
@@ -237,4 +243,89 @@ impl Presenter for LayeredPresenter {
             ShowWindow(self.hwnd, SW_HIDE);
         }
     }
+}
+
+fn window_handle(window: &Window) -> Option<HWND> {
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
+        _ => None,
+    }
+}
+
+pub fn work_area(window: Option<&Window>) -> Option<Area> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+        MonitorFromPoint, MonitorFromWindow,
+    };
+    // SAFETY: plain queries; `info` outlives the call.
+    unsafe {
+        let monitor = match window.and_then(window_handle) {
+            Some(hwnd) => MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+            None => MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+        };
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let r = info.rcWork;
+        Some(Area {
+            left: r.left,
+            top: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+        })
+    }
+}
+
+pub fn claim_single_instance() -> Option<Box<dyn Fn() + Send>> {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
+    };
+    let name: Vec<u16> = "Local\\DDLCDesktop.Show\0".encode_utf16().collect();
+    // SAFETY: `name` is null-terminated. The handle is kept until the process ends, which
+    // is what marks this copy as running.
+    unsafe {
+        let event = CreateEventW(ptr::null(), 0, 0, name.as_ptr());
+        if event.is_null() {
+            log::warn!("Couldn't check for another copy: {}", std::io::Error::last_os_error());
+            return Some(Box::new(std::thread::park));
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            SetEvent(event);
+            return None;
+        }
+        let event = event as usize;
+        Some(Box::new(move || {
+            WaitForSingleObject(event as _, INFINITE);
+        }))
+    }
+}
+
+/// How long without a key press or mouse move counts as away.
+const AWAY_AFTER_MS: u32 = 10 * 60 * 1000;
+
+/// See [`super::user_is_free`].
+pub fn user_is_free() -> bool {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    use windows_sys::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState,
+    };
+
+    let mut input = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    let mut state = 0;
+    // SAFETY: both only write to the local passed in.
+    let (away, asked) = unsafe {
+        let known = GetLastInputInfo(&mut input) != 0;
+        let idle = GetTickCount().wrapping_sub(input.dwTime);
+        (known && idle > AWAY_AFTER_MS, SHQueryUserNotificationState(&mut state) >= 0)
+    };
+    let busy = [QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN];
+    !away && !(asked && busy.contains(&state))
 }

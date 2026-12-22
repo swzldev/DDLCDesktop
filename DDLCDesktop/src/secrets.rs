@@ -3,10 +3,12 @@
 
 use anyhow::{Result, anyhow};
 
-/// The credential's name. On Windows the store names it `api_key.DDLCDesktop`; the
-/// uninstaller deletes it under that name.
+/// The credentials' names. On Windows the store names them `api_key.DDLCDesktop`,
+/// `gemini_key.DDLCDesktop` and so on; the uninstaller deletes them under those names.
 const SERVICE: &str = "DDLCDesktop";
-const USER: &str = "api_key";
+pub const API_KEY: &str = "api_key";
+pub const GEMINI_KEY: &str = "gemini_key";
+pub const GROQ_KEY: &str = "groq_key";
 
 /// Somewhere to keep one secret.
 pub trait SecretStore {
@@ -24,8 +26,9 @@ pub struct Keyring {
 }
 
 impl Keyring {
-    pub fn new() -> Self {
-        let entry = match Self::open() {
+    /// The store for the credential called `name`.
+    pub fn new(name: &str) -> Self {
+        let entry = match Self::open(name) {
             Ok(entry) => Some(entry),
             Err(e) => {
                 log::warn!("Credential store unavailable: {e}");
@@ -36,15 +39,15 @@ impl Keyring {
     }
 
     #[cfg(windows)]
-    fn open() -> Result<keyring_core::Entry> {
+    fn open(name: &str) -> Result<keyring_core::Entry> {
         let store: std::sync::Arc<keyring_core::CredentialStore> =
             windows_native_keyring_store::Store::new()?;
-        Ok(keyring_core::Entry::new_in_store(&store, SERVICE, USER)?)
+        Ok(keyring_core::Entry::new_in_store(&store, SERVICE, name)?)
     }
 
     #[cfg(not(windows))]
-    fn open() -> Result<keyring_core::Entry> {
-        let _ = (SERVICE, USER);
+    fn open(name: &str) -> Result<keyring_core::Entry> {
+        let _ = (SERVICE, name);
         Err(anyhow!("not supported on this platform"))
     }
 

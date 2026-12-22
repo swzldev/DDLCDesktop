@@ -13,6 +13,8 @@ use crate::ai::Interaction;
 pub enum ChoicePurpose {
     /// Actions suggested by the AI ("Choice" input mode).
     AiAction,
+    /// Words for the poem game.
+    PoemWord,
 }
 
 /// An open choice menu.
@@ -76,6 +78,7 @@ impl Controller {
                 text,
                 index: index + 1,
             }),
+            ChoicePurpose::PoemWord => self.pick_poem_word(text),
         }
     }
 }

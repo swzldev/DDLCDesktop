@@ -30,7 +30,7 @@ serde_json = "1.0.154"
 softbuffer = "0.4.8"
 thiserror = "2.0.21"
 tiny-skia = "0.12.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "macros"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "macros", "sync"] }
 tray-icon = "0.28.0"
 unicode-segmentation = "1.13.3"
 winit = "0.30.13"
@@ -41,7 +41,11 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_Security",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
 ] }
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -15,11 +15,11 @@ use winit::window::{CursorIcon, Window, WindowId, WindowLevel};
 
 use crate::ai::AiClient;
 use crate::config::ConfigStore;
-use crate::controller::{Controller, Services, ShellCommand};
-use crate::history::JsonHistoryRepository;
+use crate::controller::{ButtonAction, Controller, Services, ShellCommand};
+use crate::history::{JsonHistoryRepository, MemoryStore};
 use crate::keys::{self, KeyAction, KeyPress};
 use crate::paths::AppPaths;
-use crate::platform::{self, Geometry, Presenter};
+use crate::platform::{self, Area, Geometry, Presenter};
 use crate::render::{Frame, PixelRect, Renderer};
 use crate::services::music::MusicPlayer;
 use crate::services::presence::PresenceService;
@@ -45,15 +45,28 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_TICK: f32 = 0.05;
 /// Pixels the cursor must move with the button held before a click becomes a drag.
 const DRAG_THRESHOLD: f64 = 4.0;
-const FALLBACK_DISPLAY: (i32, i32) = (1920, 1080);
-/// How many times in a row to put the window back to its size after something else
-/// changed it.
-const MAX_RESIZE_FIXES: u8 = 3;
+const FALLBACK_DISPLAY: Area = Area {
+    left: 0,
+    top: 0,
+    width: 1920,
+    height: 1080,
+};
+/// Touchpad scrolling that counts as one step of a mouse wheel.
+const WHEEL_PIXELS: f64 = 40.0;
+/// How often at most to put the window back to its size after something else changed it.
+const RESIZE_FIX_INTERVAL: Duration = Duration::from_millis(250);
 /// How often to check for the end of a music track while nothing else is happening.
 const MUSIC_POLL: Duration = Duration::from_millis(500);
+/// How often to check whether she wants to say something on her own; that's minutes apart.
+const SPEAK_UP_POLL: Duration = Duration::from_secs(5);
 
-/// Runs the app. `notice` is shown in a popup once the window is up.
-pub fn run(paths: AppPaths, notice: Option<&'static str>) -> Result<()> {
+/// Runs the app. `notice` is shown in a popup once the window is up. `wait_for_show`
+/// returns each time another copy was started and wants this one to show itself.
+pub fn run(
+    paths: AppPaths,
+    notice: Option<&'static str>,
+    wait_for_show: Box<dyn Fn() + Send>,
+) -> Result<()> {
     paths.verify_assets()?;
     // While an unfinished update is still there, manifest.json is the updater's to fix.
     if !crate::services::updater::update_interrupted(paths.root()) {
@@ -63,6 +76,15 @@ pub fn run(paths: AppPaths, notice: Option<&'static str>) -> Result<()> {
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .context("failed to create the event loop")?;
+    let proxy = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        loop {
+            wait_for_show();
+            if proxy.send_event(AppEvent::ShowWindow).is_err() {
+                return;
+            }
+        }
+    });
     let mut app = App {
         paths,
         notice,
@@ -116,14 +138,18 @@ struct Running {
 
     pointer: Pointer,
     modifiers: ModifiersState,
+    /// Scrolling of the textbox buttons, and wheel movement short of one more button.
+    first_button: usize,
+    wheel: f64,
     /// Whether the input method is enabled (only while a text field has the keyboard).
     ime_allowed: bool,
     ime_area: Option<PixelRect>,
     hits: HitMap,
     last_frame: Option<Frame>,
     applied_geometry: Option<Geometry>,
-    /// Times in a row the window was put back to its size (see `window_resized`).
-    resize_fixes: u8,
+    /// Something else changed the window's size, and when that was last put right.
+    wrong_size: bool,
+    last_resize_fix: Option<Instant>,
     visible: bool,
     last_tick: Instant,
     /// Whether the loop has been sleeping until the next event (nothing animating). That
@@ -157,6 +183,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::ShowWindow => {
                 app.presenter.show(true);
                 app.visible = true;
+                app.controller.set_window_visible(true);
                 app.last_frame = None;
             }
             AppEvent::Quit => event_loop.exit(),
@@ -197,7 +224,18 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                 }
             },
-            WindowEvent::Moved(position) => {
+            WindowEvent::MouseWheel { delta, .. } => {
+                let notches = match delta {
+                    // Down and right both go forward.
+                    MouseScrollDelta::LineDelta(x, y) => f64::from(x - y),
+                    MouseScrollDelta::PixelDelta(p) => (p.x - p.y) / WHEEL_PIXELS,
+                };
+                app.wheel += notches;
+                app.scroll_buttons(app.wheel.trunc() as isize);
+                app.wheel = app.wheel.fract();
+            }
+            // A minimised window is parked far off the screen.
+            WindowEvent::Moved(position) if position.x > -32000 => {
                 app.controller.window_moved(position.x, position.y);
                 // Only the position is known to be applied: keep whatever size was.
                 app.applied_geometry = app.applied_geometry.map(|g| Geometry {
@@ -206,7 +244,6 @@ impl ApplicationHandler<AppEvent> for App {
                     ..g
                 });
             }
-            WindowEvent::Resized(size) => app.window_resized(size),
             WindowEvent::ModifiersChanged(modifiers) => app.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 let base = event.key_without_modifiers();
@@ -249,9 +286,13 @@ impl ApplicationHandler<AppEvent> for App {
         let Some(app) = &mut self.running else { return };
         app.update(event_loop);
         app.idle = !app.controller.is_animating();
-        if app.idle && app.controller.is_music_playing() {
+        if app.idle && app.visible && app.wrong_size {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + RESIZE_FIX_INTERVAL));
+        } else if app.idle && app.controller.is_music_playing() {
             // Wake now and then to start the next track when this one ends.
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + MUSIC_POLL));
+        } else if app.idle && app.controller.may_speak_up() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + SPEAK_UP_POLL));
         } else if app.idle {
             event_loop.set_control_flow(ControlFlow::Wait);
         } else {
@@ -266,9 +307,16 @@ impl Running {
         proxy: EventLoopProxy<AppEvent>,
         event_loop: &ActiveEventLoop,
     ) -> Result<Self> {
-        let display = event_loop
-            .primary_monitor()
-            .map(|m| (m.size().width as i32, m.size().height as i32))
+        let display = platform::work_area(None)
+            .or_else(|| {
+                let size = event_loop.primary_monitor()?.size();
+                Some(Area {
+                    left: 0,
+                    top: 0,
+                    width: size.width as i32,
+                    height: size.height as i32,
+                })
+            })
             .unwrap_or(FALLBACK_DISPLAY);
 
         let sprites = SpriteResolver::new(paths.images(), paths.gui());
@@ -289,12 +337,17 @@ impl Running {
             })
         };
 
+        // Reading every installed font takes a while: do it alongside the rest.
+        let fonts = paths.fonts();
+        let renderer = std::thread::spawn(move || Renderer::new(&fonts));
+
         std::fs::create_dir_all(paths.data_dir())?;
         let audio = sound::open_output();
         let mixer = audio.as_ref().map(|a| a.mixer().clone());
         let services = Services {
             config_store: ConfigStore::new(paths.config_file()),
             history: Box::new(JsonHistoryRepository::open(paths.history_file())),
+            memory: MemoryStore::open(paths.memory_file()),
             ai: AiClient::new(waker.clone())?,
             presence: PresenceService::new(),
             updater: Updater::new(paths.updater_exe(), paths.root().to_path_buf()),
@@ -318,7 +371,7 @@ impl Running {
         let mut running = Self {
             window,
             presenter,
-            renderer: Renderer::new(&paths.fonts()),
+            renderer: renderer.join().map_err(|_| anyhow::anyhow!("Failed to load the fonts"))?,
             sounds: SoundPlayer::new(mixer, &paths.ui_sounds()),
             _audio: audio,
             hovered: None,
@@ -327,12 +380,15 @@ impl Running {
             _tray: tray,
             pointer: Pointer::default(),
             modifiers: ModifiersState::empty(),
+            first_button: 0,
+            wheel: 0.0,
             ime_allowed: false,
             ime_area: None,
             hits: HitMap::default(),
             last_frame: None,
             applied_geometry: None,
-            resize_fixes: 0,
+            wrong_size: false,
+            last_resize_fix: None,
             visible: true,
             last_tick: Instant::now(),
             idle: false,
@@ -358,10 +414,21 @@ impl Running {
                 ShellCommand::HideWindow => {
                     self.presenter.hide();
                     self.visible = false;
+                    self.controller.set_window_visible(false);
+                }
+                ShellCommand::ShowWindow => {
+                    self.presenter.show(false);
+                    self.visible = true;
+                    self.controller.set_window_visible(true);
+                    self.last_frame = None;
                 }
             }
         }
         if self.visible {
+            if let Some(area) = platform::work_area(Some(&self.window)) {
+                self.controller.set_area(area);
+            }
+            self.check_window_size();
             self.redraw();
         }
         self.sync_ime();
@@ -441,10 +508,14 @@ impl Running {
             Some(Hit::Button { action, enabled }) => {
                 if enabled {
                     self.controller.press(action);
+                    if matches!(action, ButtonAction::Open(_) | ButtonAction::BackToMain) {
+                        self.first_button = 0; // Another row.
+                    }
                 }
             }
             Some(Hit::Choice(index)) => self.controller.pick_choice(index),
             Some(Hit::PopupOption(index)) => self.controller.answer_popup(index),
+            Some(Hit::ScrollButtons(step)) => self.scroll_buttons(step),
             None => self.controller.click(),
         }
         // After the action, so a volume change is heard at the new volume.
@@ -456,29 +527,34 @@ impl Running {
         }
     }
 
-    /// Something other than us resized the window (Windows DPI handling when it changes
-    /// monitor or scale, for one). The frame is drawn for the stage's size, so a window of
-    /// any other size cuts the character off: present again at the stage's size.
-    fn window_resized(&mut self, size: PhysicalSize<u32>) {
+    /// The end of the row is only known when it is laid out, which corrects this.
+    fn scroll_buttons(&mut self, step: isize) {
+        self.first_button = self.first_button.saturating_add_signed(step);
+    }
+
+    /// Something other than us may have resized the window (Windows DPI handling when it
+    /// changes monitor or scale, for one). The frame is drawn for the stage's size, so a
+    /// window of any other size cuts the character off: present again at the stage's size.
+    fn check_window_size(&mut self) {
+        let size = self.window.inner_size();
         let wanted = self.controller.stage().size;
-        // Zero while minimised; nothing to fix there.
-        if size.width == 0 || size.height == 0 || (size.width == wanted && size.height == wanted) {
-            self.resize_fixes = 0;
-            return;
+        // Until the stage's size has been presented there is nothing to compare. Zero while
+        // minimised; nothing to fix there.
+        let presented = self.applied_geometry.is_some_and(|g| g.size == wanted);
+        self.wrong_size = presented
+            && size.width != 0
+            && size.height != 0
+            && (size.width, size.height) != (wanted, wanted);
+        let recent = |at: Instant| at.elapsed() < RESIZE_FIX_INTERVAL;
+        if self.wrong_size && !self.last_resize_fix.is_some_and(recent) {
+            log::info!(
+                "Window was resized to {}x{}, expected {wanted}x{wanted}; resizing it back",
+                size.width,
+                size.height
+            );
+            self.last_resize_fix = Some(Instant::now());
+            self.applied_geometry = None;
         }
-        // Give up if the system keeps refusing the size, instead of fighting it forever.
-        if self.resize_fixes >= MAX_RESIZE_FIXES {
-            return;
-        }
-        self.resize_fixes += 1;
-        log::info!(
-            "Window was resized to {}x{}, expected {wanted}x{wanted}; resizing it back",
-            size.width,
-            size.height
-        );
-        self.applied_geometry = None;
-        self.last_frame = None;
-        self.window.request_redraw();
     }
 
     /// Builds the frame and presents it if anything changed.
@@ -490,6 +566,7 @@ impl Running {
                 text: self.renderer.text(),
                 sprites: &mut self.sprites,
                 cursor,
+                first_button: &mut self.first_button,
             },
         );
         self.hits = hits;
@@ -506,10 +583,16 @@ impl Running {
         }
 
         let pixels = self.renderer.render(&frame);
-        self.presenter
-            .present(pixels, move_window.then_some(geometry));
-        self.applied_geometry = Some(geometry);
-        self.last_frame = Some(frame);
+        // Otherwise try again at the next frame.
+        if self
+            .presenter
+            .present(pixels, move_window.then_some(geometry))
+        {
+            self.applied_geometry = Some(geometry);
+            self.last_frame = Some(frame);
+        } else {
+            self.wrong_size = true; // Keeps the loop awake for that.
+        }
     }
 }
 

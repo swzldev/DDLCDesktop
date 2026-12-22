@@ -24,6 +24,39 @@ pub struct Profile {
 
 pub const DEFAULT_EXPRESSION: &str = "a";
 pub const DEFAULT_POSE: &str = "1";
+/// Drawn as one image for the whole body instead of two halves: Yuri turned aside (only the
+/// heads from [`turned_head`] fit), Natsuki with her arms crossed, and Monika and Sayori with
+/// the face already painted in (see [`leaning_sprite`] and [`tapping_sprite`]).
+pub const WHOLE_POSE: &str = "3";
+
+/// Monika leaning forward: smiling, or talking with a worried look.
+pub fn leaning_sprite(expression: &str) -> &'static str {
+    match expression {
+        "c" | "d" | "f" | "g" | "h" | "i" | "o" | "p" | "r" => "3b",
+        _ => "3a",
+    }
+}
+
+/// Sayori tapping her fingertips together: laughing or pouting, at you or looking away.
+pub fn tapping_sprite(expression: &str) -> &'static str {
+    match expression {
+        "d" | "l" | "s" | "y" => "3b",
+        "b" | "f" | "g" | "h" | "i" | "j" | "m" | "n" | "p" | "w" => "3c",
+        "e" | "k" | "o" | "u" | "v" => "3d",
+        _ => "3a",
+    }
+}
+
+/// The head drawn from the side that comes closest to an expression.
+pub fn turned_head(expression: &str) -> &'static str {
+    match expression {
+        "c" | "d" | "e2" | "m" | "s" | "u" | "y1" | "y3" | "y5" => "e2", // blushing, smiling
+        "c2" | "w" | "y6" => "c2",                               // hiding her face
+        "d2" | "n" | "p" | "q" | "t" | "y2" | "y4" => "d2",      // nervous
+        "b2" | "g" | "h" | "k" | "l" | "o" | "r" | "v" | "y7" => "b2", // eyes elsewhere
+        _ => "a2",
+    }
+}
 
 impl Profile {
     /// Sprite code for an expression name, falling back to the default expression.
@@ -120,6 +153,7 @@ static MONIKA: Profile = Profile {
         p("one_hand_hip", "1", "2"),
         p("one_hand_finger_point", "2", "1"),
         p("hip_point", "2", "2"),
+        p("leaning_forward", WHOLE_POSE, WHOLE_POSE),
     ],
 };
 
@@ -145,7 +179,7 @@ static YURI: Profile = Profile {
         e("breathe_eyes_closed_2", "l"),
         e("smile_eyes_closed", "m"),
         e("nervous", "n"),
-        hidden("nervous_look_away", "o"),
+        e("nervous_look_away", "o"),
         e("distraught", "p"),
         e("nervous_laugh", "q"),
         e("angry_serious", "r"),
@@ -166,6 +200,7 @@ static YURI: Profile = Profile {
         p("neutral", "1", "1"),
         p("one_arm_at_chest", "1", "2"),
         p("chest_hand_fidget", "2", "2"),
+        p("turned_aside_playing_with_hair", WHOLE_POSE, WHOLE_POSE),
     ],
 };
 
@@ -198,12 +233,23 @@ static NATSUKI: Profile = Profile {
         e("angry_eyes_closed", "x"),
         e("smartass", "y"),
         e("overjoyed", "z"),
+        // Head turned to the side. In casual clothes "2t*" becomes "2bt*".
+        e("turned_pout", "2ta"),
+        e("turned_eyes_closed", "2tb"),
+        e("turned_talk_eyes_closed", "2tc"),
+        e("turned_tearful_eyes_closed", "2td"),
+        e("turned_tearful_talk", "2te"),
+        e("turned_cry_eyes_closed", "2tf"),
+        e("turned_tearful", "2tg"),
+        e("turned_cry", "2th"),
+        e("turned_cry_talk", "2ti"),
     ],
     poses: &[
         p("neutral", "1", "1"),
         p("left_hand_hip", "2", "1"),
         p("right_hand_hip", "1", "2"),
         p("hands_on_hips", "2", "2"),
+        p("arms_crossed", WHOLE_POSE, WHOLE_POSE),
     ],
 };
 
@@ -243,6 +289,7 @@ static SAYORI: Profile = Profile {
         p("left_hand_raised", "2", "1"),
         p("right_hand_raised", "1", "2"),
         p("hands_raised", "2", "2"),
+        p("tapping_fingers_together", WHOLE_POSE, WHOLE_POSE),
     ],
 };
 
@@ -263,14 +310,14 @@ mod tests {
     fn prompt_lists_match_original() {
         assert_eq!(
             profile(Character::Monika).pose_list(),
-            "[neutral,one_hand_hip,one_hand_finger_point,hip_point]"
+            "[neutral,one_hand_hip,one_hand_finger_point,hip_point,leaning_forward]"
         );
         assert_eq!(
             profile(Character::Yuri).expression_list(),
             "[smile,open_smile,warm_smile,joyful,ooh,amazed,serious,serious_open_slightly,\
              eyes_dilated_open,serious_smile,serious_open_wide,breathe_eyes_closed,\
-             breathe_eyes_closed_2,smile_eyes_closed,nervous,distraught,nervous_laugh,\
-             angry_serious,relieved,nervous_breath,soft_smile,hesitant_worry,relieved_breath,\
+             breathe_eyes_closed_2,smile_eyes_closed,nervous,nervous_look_away,distraught,\
+             nervous_laugh,angry_serious,relieved,nervous_breath,soft_smile,hesitant_worry,relieved_breath,\
              obsessive_eyes_joy,obsessive_nervous,obsessive_manic_delight,obsessive_ooh,\
              overjoyed,soft_hesitation,obsessive_angry]"
         );

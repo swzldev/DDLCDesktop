@@ -51,9 +51,7 @@ impl Renderer {
 
     /// Size in pixels of an image file (for layout). `None` if it can't be loaded.
     pub fn image_size(&mut self, path: &Path) -> Option<(u32, u32)> {
-        self.sprites
-            .original(path)
-            .map(|img| (img.width(), img.height()))
+        self.sprites.size(path)
     }
 
     pub fn render(&mut self, frame: &Frame) -> &Pixmap {
@@ -108,10 +106,9 @@ impl Renderer {
             Placement::Frame { borders, scale, .. } => {
                 self.sprites.framed(&item.path, w, h, borders, scale * s)
             }
-            _ if !item.layers.is_empty() => self
-                .sprites
-                .composite(&item.path, &item.layers)
-                .and_then(|path| self.sprites.scaled(&path, w, h)),
+            _ if !item.layers.is_empty() => {
+                self.sprites.stacked(&item.path, &item.layers, w, h)
+            }
             _ => self.sprites.scaled(&item.path, w, h),
         };
         let pixmap = pixmap.map(|p| darken(p, item.brightness));

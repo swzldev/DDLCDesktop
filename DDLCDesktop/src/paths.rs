@@ -127,6 +127,10 @@ impl AppPaths {
         self.data_dir().join("chat_sessions.json")
     }
 
+    pub fn memory_file(&self) -> PathBuf {
+        self.data_dir().join("memories.json")
+    }
+
     pub fn updater_exe(&self) -> PathBuf {
         if cfg!(windows) {
             self.root.join("Updater.exe")

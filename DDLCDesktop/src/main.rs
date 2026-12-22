@@ -79,7 +79,11 @@ fn main() {
         }
     }
 
-    if let Err(e) = app::run(paths, notice) {
+    let Some(wait_for_show) = platform::claim_single_instance() else {
+        log::info!("Another copy is already running; showing that one");
+        return;
+    };
+    if let Err(e) = app::run(paths, notice, wait_for_show) {
         log::error!("FATAL ERROR: {e:#}");
         log::logger().flush();
         platform::fatal_dialog(&format!("{e:#}"));

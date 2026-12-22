@@ -14,6 +14,7 @@ use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 const APPLICATION_ID: &str = "1480639216869441758";
 /// How often to retry connecting while Discord isn't running.
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(20);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresenceState {
@@ -72,10 +73,11 @@ fn worker(rx: mpsc::Receiver<Command>) {
     let mut synced = true;
 
     loop {
-        let wait = if synced {
-            Duration::MAX
-        } else {
-            RECONNECT_INTERVAL
+        let wait = match (synced, &desired) {
+            (false, _) => RECONNECT_INTERVAL,
+            // Sending it again is how a restarted Discord is noticed.
+            (true, Some(_)) => REFRESH_INTERVAL,
+            (true, None) => Duration::MAX,
         };
         match rx.recv_timeout(wait) {
             Ok(Command::Set(state)) => {

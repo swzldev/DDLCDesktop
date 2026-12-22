@@ -8,48 +8,48 @@ use serde_json::{Value, json};
 
 use super::{ChatEntry, HistoryRepository};
 use crate::character::Character;
-use crate::util::write_json_atomic;
+use crate::util::{read_if_exists, set_aside, write_json_atomic};
 
 pub const FORMAT_VERSION: i64 = 2;
 
 pub struct JsonHistoryRepository {
     path: PathBuf,
     channels: BTreeMap<i64, Vec<ChatEntry>>,
+    /// Off if the file holds something unusable that couldn't be moved out of the way.
+    writable: bool,
 }
 
 impl JsonHistoryRepository {
-    /// Opens the history file, creating it (or starting fresh) if it is missing,
-    /// from an incompatible version, or unreadable.
+    /// Opens the history file, creating it if it is missing. One from an incompatible
+    /// version, or that can't be read, is set aside first.
     pub fn open(path: PathBuf) -> Self {
         let mut repo = Self {
             path,
             channels: BTreeMap::new(),
+            writable: true,
         };
 
-        match std::fs::read_to_string(&repo.path) {
-            Ok(text) => match serde_json::from_str::<Value>(&text) {
-                Ok(value) => repo.load(&value),
-                Err(e) => {
-                    log::warn!("History file is corrupt ({e}); starting fresh");
-                    let mut backup = repo.path.as_os_str().to_owned();
-                    backup.push(".bak");
-                    let _ = std::fs::rename(&repo.path, backup);
-                    repo.save();
-                }
-            },
-            Err(_) => repo.save(),
+        let loaded = match read_if_exists(&repo.path) {
+            Ok(None) => {
+                repo.save();
+                return repo;
+            }
+            Ok(Some(text)) => serde_json::from_str::<Value>(&text)
+                .map_err(|e| e.to_string())
+                .and_then(|value| repo.load(&value)),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(reason) = loaded {
+            repo.writable = set_aside(&repo.path, &reason);
+            repo.save();
         }
         repo
     }
 
-    fn load(&mut self, value: &Value) {
+    fn load(&mut self, value: &Value) -> Result<(), String> {
         let version = value.get("version").and_then(Value::as_i64).unwrap_or(-1);
         if version != FORMAT_VERSION {
-            log::info!(
-                "History file version {version} is not supported (current: {FORMAT_VERSION}), resetting."
-            );
-            self.save();
-            return;
+            return Err(format!("version {version}, not {FORMAT_VERSION}"));
         }
 
         let channels = value.get("channels").and_then(Value::as_array);
@@ -64,9 +64,13 @@ impl JsonHistoryRepository {
                 .unwrap_or_default();
             self.channels.insert(id, entries);
         }
+        Ok(())
     }
 
     fn save(&self) {
+        if !self.writable {
+            return;
+        }
         let channels: Vec<Value> = self
             .channels
             .iter()
@@ -102,15 +106,18 @@ impl HistoryRepository for JsonHistoryRepository {
         self.save();
     }
 
+    fn remove_last(&mut self, channel: Character) {
+        if let Some(entries) = self.channels.get_mut(&channel.channel_id()) {
+            entries.pop();
+            self.save();
+        }
+    }
+
     fn clear_channel(&mut self, channel: Character) {
         self.channels.remove(&channel.channel_id());
         self.save();
     }
 
-    fn clear_all(&mut self) {
-        self.channels.clear();
-        self.save();
-    }
 }
 
 fn str_field(v: &Value, key: &str) -> String {
@@ -180,6 +187,29 @@ fn entry_to_json(entry: &ChatEntry) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unusable_file_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat_sessions.json");
+        let backup = dir.path().join("chat_sessions.json.bak");
+        for bad in [&b"\xff\xfe"[..], b"{oops", br#"{"version":99,"channels":[]}"#] {
+            std::fs::write(&path, bad).unwrap();
+            let mut repo = JsonHistoryRepository::open(path.clone());
+            assert_eq!(std::fs::read(&backup).unwrap(), bad);
+            repo.append(Character::Yuri, ChatEntry::user_action("Hi"));
+            let entries = JsonHistoryRepository::open(path.clone());
+            assert_eq!(entries.entries(Character::Yuri).len(), 1);
+        }
+
+        // It can't be moved (a folder is in the way): then nothing is written at all.
+        std::fs::write(&path, "{oops").unwrap();
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::create_dir_all(backup.join("full")).unwrap();
+        let mut repo = JsonHistoryRepository::open(path.clone());
+        repo.append(Character::Yuri, ChatEntry::user_action("Hi"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{oops");
+    }
 
     #[test]
     fn persists_and_reloads() {

@@ -32,7 +32,7 @@ impl Log for FileLogger {
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             record.level(),
             record.target(),
-            record.args()
+            redact(&record.args().to_string())
         );
 
         if cfg!(debug_assertions) {
@@ -52,6 +52,32 @@ impl Log for FileLogger {
             let _ = file.flush();
         }
     }
+}
+
+/// Hides account ids and API keys. People attach their log to bug reports, and services put
+/// the user's account id in their error messages.
+fn redact(text: &str) -> String {
+    const MARKERS: [&str; 4] = ["user_", "sk-", "AIza", "gsk_"];
+    const MIN_CHARS: usize = 16;
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(word) = rest.find(|c: char| c.is_ascii_alphanumeric()) {
+        out.push_str(&rest[..word]);
+        rest = &rest[word..];
+        let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        let end = rest.find(|c| !part(c)).unwrap_or(rest.len());
+        let (token, after) = rest.split_at(end);
+        match MARKERS.iter().find(|m| token.starts_with(**m)) {
+            Some(marker) if token.len() >= marker.len() + MIN_CHARS => {
+                out.push_str(marker);
+                out.push_str("[hidden]");
+            }
+            _ => out.push_str(token),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Opens (and if necessary rotates) the log file and installs the global logger.
@@ -74,4 +100,20 @@ pub fn init(path: &Path) {
     }
 
     log::info!("=== DDLC Desktop {} started ===", crate::VERSION);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_and_account_ids_stay_out_of_the_log() {
+        let key = "0123456789abcdefABCDEF";
+        assert_eq!(
+            redact(&format!(r#"{{"user_id":"user_{key}"}} sk-or-v1-{key}, AIza{key} gsk_{key}é"#)),
+            r#"{"user_id":"user_[hidden]"} sk-[hidden], AIza[hidden] gsk_[hidden]é"#
+        );
+        let plain = "Reply from ~z-ai/glm-latest:free after 1.3s (user_name, task-list) \n…";
+        assert_eq!(redact(plain), plain);
+    }
 }

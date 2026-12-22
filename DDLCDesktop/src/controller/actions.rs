@@ -1,5 +1,6 @@
 //! What each textbox button does.
 
+use super::PopupKind;
 use super::Controller;
 use super::menu::ButtonAction;
 use crate::character::Character;
@@ -19,7 +20,14 @@ impl Controller {
             A::Quit => self.close(),
             A::SkipSetup => self.offer_skip_setup(),
             A::ToggleAuto => self.auto_mode = !self.auto_mode,
-            A::Reset => self.reset_fully(false),
+            A::Reset => self.show_popup(
+                &format!(
+                    "Start over? {} will forget your conversation so far.",
+                    self.config.character
+                ),
+                &["Yes", "No"],
+                PopupKind::ConfirmReset,
+            ),
             A::ToggleInputMode => self.toggle_input_mode(),
             A::Open(page) => self.open_settings(page),
             A::BackToMain => self.show_main_menu(),
@@ -74,6 +82,16 @@ impl Controller {
                 self.config.rpc_display_current_character =
                     !self.config.rpc_display_current_character;
                 self.update_presence(false);
+                self.save_config();
+            }
+            A::StartPoem => self.start_poem(),
+            A::ForgetMemories => self.show_popup(
+                "Make every character forget what they remember about you? The chat history stays.",
+                &["Forget", "Cancel"],
+                PopupKind::ConfirmForget,
+            ),
+            A::ToggleQuiet => {
+                self.config.quiet_mode = !self.config.quiet_mode;
                 self.save_config();
             }
             A::ToggleWindowControl => {

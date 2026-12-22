@@ -87,7 +87,9 @@ pub struct TextBuffer {
 }
 
 impl TextBuffer {
-    /// A buffer holding at most `max_chars` characters.
+    /// A buffer holding at most `max_chars` characters. No field is capped any more (long
+    /// text scrolls), so only the tests use it.
+    #[cfg(test)]
     pub fn with_limit(max_chars: usize) -> Self {
         Self {
             max_chars: Some(max_chars),

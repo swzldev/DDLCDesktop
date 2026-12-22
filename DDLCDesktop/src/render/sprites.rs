@@ -12,7 +12,7 @@ use image::RgbaImage;
 use image::imageops::{self, FilterType};
 use tiny_skia::{IntSize, Pixmap};
 
-use super::frame::Borders;
+use super::frame::{Borders, Layer};
 
 /// A resampled image: source path, target size and nine-slice borders (source and target).
 type ScaledKey = (PathBuf, u32, u32, Borders, Borders);
@@ -20,7 +20,9 @@ type ScaledKey = (PathBuf, u32, u32, Borders, Borders);
 #[derive(Default)]
 pub struct SpriteCache {
     originals: HashMap<PathBuf, Option<Arc<RgbaImage>>>,
-    /// Stacked images (see [`SpriteCache::composite`]), under a made-up path.
+    /// Image sizes, which layout asks for long after the image itself was let go.
+    sizes: HashMap<PathBuf, Option<(u32, u32)>>,
+    /// Stacked images (see [`SpriteCache::stacked`]), under a made-up path.
     composites: HashMap<PathBuf, Arc<RgbaImage>>,
     scaled: HashMap<ScaledKey, Arc<Pixmap>>,
 }
@@ -28,12 +30,27 @@ pub struct SpriteCache {
 const MAX_SCALED_ENTRIES: usize = 48;
 /// Each full-size character sprite is a few MB; only recent poses are worth keeping.
 const MAX_COMPOSITES: usize = 8;
+const MAX_ORIGINALS: usize = 16;
 
 impl SpriteCache {
-    /// Loads (once) the original image.
+    /// The size of an image file. `None` if it can't be loaded.
+    pub fn size(&mut self, path: &Path) -> Option<(u32, u32)> {
+        if let Some(size) = self.sizes.get(path) {
+            return *size;
+        }
+        let size = self.original(path).map(|image| image.dimensions());
+        self.sizes.insert(path.to_path_buf(), size);
+        size
+    }
+
+    /// Loads the original image, unless it is still in memory.
     pub fn original(&mut self, path: &Path) -> Option<Arc<RgbaImage>> {
         if let Some(image) = self.composites.get(path) {
             return Some(image.clone());
+        }
+        if self.originals.len() >= MAX_ORIGINALS && !self.originals.contains_key(path) {
+            // Images that failed to load stay, so each is reported only once.
+            self.originals.retain(|_, image| image.is_none());
         }
         self.originals
             .entry(path.to_path_buf())
@@ -47,30 +64,40 @@ impl SpriteCache {
             .clone()
     }
 
-    /// Stacks `layers` on top of `base`, all at their top-left corner and full size, and
-    /// returns a path that [`SpriteCache::scaled`] accepts for the result.
-    pub fn composite(&mut self, base: &Path, layers: &[PathBuf]) -> Option<PathBuf> {
+    /// `layers` stacked on top of `base`, each moved by its offset, at full size, then
+    /// resampled like [`SpriteCache::scaled`].
+    pub fn stacked(
+        &mut self,
+        base: &Path,
+        layers: &[Layer],
+        width: u32,
+        height: u32,
+    ) -> Option<Arc<Pixmap>> {
         let mut key = base.as_os_str().to_owned();
-        for layer in layers {
-            key.push("|");
+        for (layer, (x, y)) in layers {
+            key.push(format!("|{x},{y}|"));
             key.push(layer);
         }
-        let key = PathBuf::from(key);
+        let key = (PathBuf::from(key), width, height, Borders::NONE, Borders::NONE);
+        if let Some(pixmap) = self.scaled.get(&key) {
+            return Some(pixmap.clone());
+        }
+        let key = key.0;
         if self.composites.contains_key(&key) {
-            return Some(key);
+            return self.scaled(&key, width, height);
         }
 
         let mut image = (*self.original(base)?).clone();
-        for layer in layers {
+        for (layer, (x, y)) in layers {
             if let Some(layer) = self.original(layer) {
-                imageops::overlay(&mut image, &*layer, 0, 0);
+                imageops::overlay(&mut image, &*layer, *x, *y);
             }
         }
         if self.composites.len() >= MAX_COMPOSITES {
             self.composites.clear();
         }
         self.composites.insert(key.clone(), Arc::new(image));
-        Some(key)
+        self.scaled(&key, width, height)
     }
 
     /// The image resampled to exactly `width` x `height`, premultiplied for drawing.
@@ -206,6 +233,32 @@ fn to_pixmap(image: RgbaImage) -> Option<Pixmap> {
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn memory_is_bounded_and_looks_are_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |i: usize| dir.path().join(format!("{i}.png"));
+        for i in 0..40 {
+            RgbaImage::from_pixel(4, 4, Rgba([i as u8, 0, 0, 255])).save(file(i)).unwrap();
+        }
+        let mut cache = SpriteCache::default();
+        let first = cache.stacked(&file(0), &[(file(1), (0, 0))], 2, 2).unwrap();
+        assert_eq!(first.data()[0], 1, "the layer is on top");
+        assert!(cache.original(&dir.path().join("missing.png")).is_none());
+        for i in 2..40 {
+            cache.stacked(&file(0), &[(file(i), (0, 0))], 2, 2).unwrap();
+        }
+        assert!(cache.originals.len() <= MAX_ORIGINALS && cache.composites.len() <= MAX_COMPOSITES);
+        assert!(cache.originals.contains_key(&dir.path().join("missing.png")));
+
+        // Seen before: drawn from the finished picture, even with the files gone.
+        assert_eq!(cache.size(&file(0)), Some((4, 4)));
+        cache.originals.clear();
+        cache.composites.clear();
+        std::fs::remove_file(file(0)).unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.stacked(&file(0), &[(file(1), (0, 0))], 2, 2).unwrap()));
+        assert_eq!(cache.size(&file(0)), Some((4, 4)));
+    }
 
     #[test]
     fn nine_slice_keeps_borders_crisp() {

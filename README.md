@@ -32,6 +32,11 @@
 - An interactive DDLC character that sits on your desktop and talks to you.
 - Real AI interactions using the `v1/responses` (OpenAI) API request format.
 - Respond to them with real messages or by choosing from a set of 1-4 options similar to the game.
+- They remember things about you between conversations, and can write you a poem from words you pick.
+- They sometimes start talking on their own, and other club members drop by to visit, even while you're chatting.
+- Replies appear while they're being written, and free models back each other up when one is busy.
+
+The [guide](docs/GUIDE.md) explains how these work, what is sent where, and how to work on the code.
 
 ## Installation
 As of v2.0.0, installation is super simple and only takes a few steps.
@@ -44,7 +49,8 @@ As of v2.0.0, installation is super simple and only takes a few steps.
 The model you choose has a big impact on how the character behaves. Not all models work effectively, and some can cause crashes if used outside their intended purpose (e.g., using a model designed for coding/reasoning/image generation). Below are some models that have been tested and work well. (Model names may differ depending on your chosen API.)
 
 #### OpenRouter
-- `"meta-llama/llama-3.3-70b-instruct:free"` - Probably the best free model, works very well.
+- `"prime-intellect/intellect-4:free"` - The default. Free, but shared by everyone, so it is often busy: the app then asks other free models by itself.
+- `"~z-ai/glm-latest:free"` - Another good free model, and the first one asked when the default is busy.
 - `"openai/gpt-4o-mini"` - Good general purpose model, cheap and effective.
 - `"openai/gpt-4.1"` - My personal favourite, realistic responses but slightly more expensive.
 
@@ -54,6 +60,9 @@ The model you choose has a big impact on how the character behaves. Not all mode
 
 > [!TIP]
 > If you've found a model that works well, please let me know on the discord so I can update the documentation!
+
+### Backup keys
+OpenRouter's free models are often full. Under Settings -> API -> Backup keys you can add a free [Gemini](https://aistudio.google.com/apikey) or [Groq](https://console.groq.com/keys) key, and those services are asked when the free models can't answer. They are only used while a free (`:free`) OpenRouter model is selected. Your messages then go to that service too.
 
 ### Custom endpoints
 If you want to use a local LLM server or other OpenAI-compatible API, set `"api": "custom"` and configure your endpoint URL via the in-app Settings menu (Settings -> API -> Endpoint). The following software has been tested:
@@ -117,15 +126,18 @@ The controls are made up of a number of events that the character listens for:
 
 ### User interactions
 - **Responding to them:** After a conversation finishes, they may give up to 4 options you can reply with by pressing it's corresponding button. You can also press the **Input Mode** button to switch to custom mode and write your own reply. Whilst in custom mode, you can press the **Input Mode** button to toggle back to choice mode.
+- **Poem:** Pick eight words, one at a time, and they write a poem with them.
+- **Quiet:** Another club member visits every 30-60 minutes, and they may speak up on their own after 20-60 quiet minutes. Neither happens during full-screen apps or while you're away from the computer. Turn on **Quiet** to stop it altogether (it is on by default with models that cost money).
+- **Scrolling the buttons:** If the buttons don't all fit, use the mouse wheel or the arrows at either end.
 
 ### Resetting conversations
-By default, the app caches previous conversations and interactions to provide context and a more immersive experience. If you want to reset the conversation history, click the **Reset** button in the textbox.
+By default, the app caches previous conversations and interactions to provide context and a more immersive experience. If you want to reset the conversation history, click the **Reset** button in the textbox and confirm. What they remember about you is kept separately: clear it with Settings -> User -> Forget memories.
 
 > [!TIP]
 > You can also manually delete the file `character_state.json` generated after the app closes. NOTE: As of v3.0.0, this no longer works, and is also not recommended, since the reset button rarely breaks now.
 
 > [!TIP]
-> You can disable conversation history by setting the `"message_history_size"` field in `config.json` to 0 (not recommended). Increasing this value will also improve context, but may increase costs per interaction for long conversations.
+> You can disable conversation history by setting the `"message_history_size"` field in `config.json` to 0 (not recommended). A lower value sends less of the conversation, which reduces the cost per interaction with paid models.
 
 ## FAQ
 
@@ -145,7 +157,7 @@ If you encounter any issues, please do one of the following:
 - Join the Discord and report it in the `#bug-report` channel (preferred — I'm most active there and can often help with troubleshooting).
 - Open an issue on the [GitHub issues page](https://github.com/swzldev/DDLCDesktop/issues).
 
-When reporting a bug, please include as much information as possible: your `config.json` settings, API used, model used, and any error messages. As a minimum, upload `log.txt` and a screenshot of the error (if applicable). After v3.0.0, these files are located at `%APPDATA%/DDLCDesktop/`, otherwise they should be next to the .exe file. If you can't find it, I'll happily help you out in the Discord.
+When reporting a bug, please include as much information as possible: your `config.json` settings, API used, model used, and any error messages. As a minimum, upload `log.txt` (look through it first: replies that couldn't be read are logged in full) and a screenshot of the error (if applicable). After v3.0.0, these files are located at `%APPDATA%/DDLCDesktop/`, otherwise they should be next to the .exe file. If you can't find it, I'll happily help you out in the Discord.
 
 ### Known issues
 - Some models may produce invalid outputs causing crashes. If this happens, try resetting or switching to a different model. This should prompt an in-app error where the character will tell you something has gone wrong, but you can also try resetting and see if that solves your issue.
@@ -155,6 +167,35 @@ When reporting a bug, please include as much information as possible: your `conf
 - 'User not found' is a very common issue and is usually caused by a bad API key or no available credits. Try reentering your API key or switching to a paid model.
 
 ## Changelog
+
+### [Unreleased]
+#### New
+- Replies are streamed: the character starts talking while the rest is still being written.
+- When a free OpenRouter model is busy or silent, others are asked right away, and the first to answer wins. Models that failed are left out until they work again.
+- A reply that breaks off halfway is finished by another model.
+- Models that think before they answer are waited for, as long as they are thinking.
+- Optional Gemini and Groq keys as backups (Settings -> API -> Backup keys).
+- Replies are no longer kept to 5-10 lines, and far more of the conversation is sent along.
+- Characters remember lasting facts about you, even after a reset.
+- The poem game.
+- Characters start conversations on their own, and other club members visit. The Quiet button turns both off.
+- A [guide](docs/GUIDE.md) to the features, privacy and the code.
+- New poses and expressions from the game's own sprites: Yuri turned aside, Natsuki with her arms crossed or looking away (nine faces, including crying), Sayori tapping her fingertips together, and Monika leaning forward.
+- Reset asks before it deletes the conversation.
+- In-character lines when no model can answer, instead of an error. What you typed is kept.
+- Less memory is used for sprites, earlier looks are redrawn faster, and nothing keeps running behind a popup or the settings.
+#### Fixed
+- A history or memory file that can't be read is set aside instead of being overwritten with an empty one, and so is a broken `config.json`.
+- Going through setup again no longer deletes every conversation.
+- The character no longer gets stuck on "..." after a failed key or model check.
+- A message is back in the text field after an error, and one mistake in a reply no longer loses the rest of it.
+- Yuri's casual jumper is no longer cut off at the neck.
+- Discord presence comes back after Discord restarts, and a song that can't be played is skipped.
+- Long input without spaces, such as Chinese or Japanese, scrolls.
+- Account ids and API keys are hidden in `log.txt`.
+- The window stands on the taskbar instead of behind it, stays on the monitor it was dragged to, and always returns to its right size.
+- Starting the app twice shows the running copy, instead of two overwriting each other's history.
+- Long popup messages no longer run into their buttons, and long input scrolls.
 
 ### [3.1.0]
 #### New
