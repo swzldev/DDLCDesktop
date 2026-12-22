@@ -33,7 +33,7 @@
 - Real AI interactions using the `v1/responses` (OpenAI) API request format.
 - Respond to them with real messages or by choosing from a set of 1-4 options similar to the game.
 - They remember things about you between conversations, and can write you a poem from words you pick.
-- They sometimes start talking on their own, and other club members drop by to visit.
+- They sometimes start talking on their own, and other club members drop by to visit, even while you're chatting.
 - Replies appear while they're being written, and free models back each other up when one is busy.
 
 The [guide](docs/GUIDE.md) explains how these work, what is sent where, and how to work on the code.
@@ -127,11 +127,11 @@ The controls are made up of a number of events that the character listens for:
 ### User interactions
 - **Responding to them:** After a conversation finishes, they may give up to 4 options you can reply with by pressing it's corresponding button. You can also press the **Input Mode** button to switch to custom mode and write your own reply. Whilst in custom mode, you can press the **Input Mode** button to toggle back to choice mode.
 - **Poem:** Pick eight words, one at a time, and they write a poem with them.
-- **Quiet:** They may speak up on their own after 20-60 quiet minutes, or have a visitor. They don't during full-screen apps or while you're away from the computer. Turn on **Quiet** to stop it altogether (it is on by default with models that cost money).
+- **Quiet:** Another club member visits every 30-60 minutes, and they may speak up on their own after 20-60 quiet minutes. Neither happens during full-screen apps or while you're away from the computer. Turn on **Quiet** to stop it altogether (it is on by default with models that cost money).
 - **Scrolling the buttons:** If the buttons don't all fit, use the mouse wheel or the arrows at either end.
 
 ### Resetting conversations
-By default, the app caches previous conversations and interactions to provide context and a more immersive experience. If you want to reset the conversation history, click the **Reset** button in the textbox. What they remember about you is kept separately: clear it with Settings -> User -> Forget memories.
+By default, the app caches previous conversations and interactions to provide context and a more immersive experience. If you want to reset the conversation history, click the **Reset** button in the textbox and confirm. What they remember about you is kept separately: clear it with Settings -> User -> Forget memories.
 
 > [!TIP]
 > You can also manually delete the file `character_state.json` generated after the app closes. NOTE: As of v3.0.0, this no longer works, and is also not recommended, since the reset button rarely breaks now.
@@ -180,9 +180,18 @@ When reporting a bug, please include as much information as possible: your `conf
 - The poem game.
 - Characters start conversations on their own, and other club members visit. The Quiet button turns both off.
 - A [guide](docs/GUIDE.md) to the features, privacy and the code.
-- Yuri's turned-aside pose, with its five expressions and both outfits.
+- New poses and expressions from the game's own sprites: Yuri turned aside, Natsuki with her arms crossed or looking away (nine faces, including crying), Sayori tapping her fingertips together, and Monika leaning forward.
+- Reset asks before it deletes the conversation.
 - In-character lines when no model can answer, instead of an error. What you typed is kept.
+- Less memory is used for sprites, earlier looks are redrawn faster, and nothing keeps running behind a popup or the settings.
 #### Fixed
+- A history or memory file that can't be read is set aside instead of being overwritten with an empty one, and so is a broken `config.json`.
+- Going through setup again no longer deletes every conversation.
+- The character no longer gets stuck on "..." after a failed key or model check.
+- A message is back in the text field after an error, and one mistake in a reply no longer loses the rest of it.
+- Yuri's casual jumper is no longer cut off at the neck.
+- Discord presence comes back after Discord restarts, and a song that can't be played is skipped.
+- Long input without spaces, such as Chinese or Japanese, scrolls.
 - Account ids and API keys are hidden in `log.txt`.
 - The window stands on the taskbar instead of behind it, stays on the monitor it was dragged to, and always returns to its right size.
 - Starting the app twice shows the running copy, instead of two overwriting each other's history.
